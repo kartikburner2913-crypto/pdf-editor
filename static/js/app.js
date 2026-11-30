@@ -2280,9 +2280,32 @@ function setupViewerControls() {
   }
 
   if (btnDownload) {
-    btnDownload.addEventListener("click", () => {
+    btnDownload.addEventListener("click", async () => {
       if (!state.docId) return;
-      window.location.href = `/api/document/${state.docId}/download`;
+      setLoading(true, "Preparing PDF download...");
+      try {
+        // Fetch via Blob instead of setting window.location.href, which triggers
+        // beforeunload and prematurely closes the document session on the server.
+        const res = await fetch(`/api/document/${state.docId}/download`);
+        if (!res.ok) {
+          let detail = "Failed to download PDF.";
+          try {
+            const err = await res.json();
+            if (err && err.detail) detail = err.detail;
+          } catch (_) {}
+          throw new Error(detail);
+        }
+        const blob = await res.blob();
+        const baseName = state.filename || "document.pdf";
+        const withPrefix = baseName.startsWith("edited_") ? baseName : `edited_${baseName}`;
+        const outName = withPrefix.toLowerCase().endsWith(".pdf") ? withPrefix : `${withPrefix}.pdf`;
+        downloadBlob(blob, outName);
+        showToast("PDF downloaded!", "success");
+      } catch (err) {
+        showToast(err.message || "Failed to download PDF.", "error");
+      } finally {
+        setLoading(false);
+      }
     });
   }
 
@@ -9996,8 +10019,8 @@ function downloadBlob(blob, filename) {
   a.download = filename;
   document.body.appendChild(a);
   a.click();
-  window.URL.revokeObjectURL(url);
   a.remove();
+  setTimeout(() => window.URL.revokeObjectURL(url), 1000);
 }
 
 function openModal(id) {
@@ -12338,21 +12361,30 @@ function setupPdfCompressionFeature() {
 
   // Download Button Handler
   if (btnDownloadResult) {
-    btnDownloadResult.addEventListener("click", () => {
-      const res = compressState.lastResult;
-      if (!res) return showToast("No compressed document available to download.", "error");
+    btnDownloadResult.addEventListener("click", async () => {
+      const resData = compressState.lastResult;
+      if (!resData) return showToast("No compressed document available to download.", "error");
 
-      const targetDocId = res.doc_id || state.docId;
+      const targetDocId = resData.doc_id || state.docId;
       if (!targetDocId) return showToast("Document ID not found.", "error");
 
-      const downloadUrl = `/api/document/${targetDocId}/download`;
-      const link = document.createElement("a");
-      link.href = downloadUrl;
-      link.download = res.filename ? `compressed_${res.filename}` : "compressed_document.pdf";
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      showToast("Download started!", "success");
+      try {
+        const res = await fetch(`/api/document/${targetDocId}/download`);
+        if (!res.ok) {
+          let detail = "Failed to download compressed PDF.";
+          try {
+            const err = await res.json();
+            if (err && err.detail) detail = err.detail;
+          } catch (_) {}
+          throw new Error(detail);
+        }
+        const blob = await res.blob();
+        const outName = resData.filename ? `compressed_${resData.filename}` : "compressed_document.pdf";
+        downloadBlob(blob, outName);
+        showToast("Download started!", "success");
+      } catch (err) {
+        showToast(err.message || "Failed to download compressed PDF.", "error");
+      }
     });
   }
 
