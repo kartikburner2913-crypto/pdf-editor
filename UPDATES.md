@@ -47,6 +47,10 @@ This document tracks implemented architecture upgrades, Tier 1–3 product miles
 
 ## Foundation & Reliability Changelog
 
+- **UI/UX Studio Overhaul (Option A)**:
+  - **Split Icon-Rail Studio Sidebar**: Replaced the stacked scrollable `280px` nav grid with a full-height `78px` icon rail + full-height inspector pane (preserving off-canvas mobile drawer layout at `<=899px`).
+  - **Always-On Theme & Command Palette (`Ctrl+K`)**: Moved `#btnThemeToggle` and `#btnCommandPalette` into persistent `.nav-global-actions` in [templates/index.html](templates/index.html) so they work on both Landing Page and Editor Workspace.
+  - **Sleek Landing & Architectural Canvas**: Tightened above-the-fold hero/dropzone spacing, distinguished interactive quick-action pills from capability badges, added subtle dot-grid canvas surface with elevated paper sheet shadows, unified `--primary` / `--accent-color` tokens (`#2563eb`), and smoothed pane/modal transitions in [static/css/style.css](static/css/style.css).
 - **Session Persistence & Guards**: Extracted [app/session_store.py](app/session_store.py) (LRU RAM cache + `meta.json`/`v{n}.pdf` disk store, `SESSION_DATA_DIR`) and [app/guards.py](app/guards.py) (combined upload limit, `BoundedSemaphore`, per-IP sliding-window limiter).
 - **Typography & Office Conversion**: Extracted [app/engine/fonts.py](app/engine/fonts.py) and [app/engine/office_convert.py](app/engine/office_convert.py); added `_font_preserves_ascii_space`, `is_bold`/`is_italic`/`letter_spacing`/`line_height_ratio` fidelity, LibreOffice fallback helper, and XML escaping.
 - **Unified History Timeline**: Consolidated mutation endpoints in [app/main.py](app/main.py) onto `save_and_bundle(...)` and synchronized client state via `syncMutationTimeline(data)`.
