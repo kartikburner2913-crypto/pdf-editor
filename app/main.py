@@ -389,6 +389,28 @@ class PageNumberRequest(BaseModel):
     margin: float = 36.0
 
 
+class HeaderFooterRequest(BaseModel):
+    header_left: str = ""
+    header_center: str = ""
+    header_right: str = ""
+    footer_left: str = ""
+    footer_center: str = ""
+    footer_right: str = ""
+    start_page: int = 1
+    end_page: int = 0
+    skip_first_page: bool = False
+    bates_prefix: str = ""
+    bates_suffix: str = ""
+    bates_start: int = 1
+    bates_digits: int = 6
+    font_size: float = 10.0
+    font_name: str = "helv"
+    color: Optional[List[float]] = [0.2, 0.2, 0.2]
+    margin_x: float = 36.0
+    margin_y: float = 28.0
+    opacity: float = 1.0
+
+
 class MoveTextBlockRequest(BaseModel):
     page: int = 1
     old_bbox: List[float]
@@ -535,6 +557,32 @@ def get_document_info(doc_id: str):
         "filename": doc["filename"],
         "info": info,
         "history_count": doc["current_version"] + 1
+    }
+
+
+@app.get("/api/document/{doc_id}/resume")
+def resume_document_session(doc_id: str):
+    """Restore full document metadata, revision state, and history timeline after a browser refresh."""
+    doc = get_doc(doc_id)
+    info = PDFEngine.get_document_info(doc["current_bytes"])
+    current_v = doc.get("current_version", 0)
+    max_v = doc.get("max_version", current_v)
+    return {
+        "status": "success",
+        "doc_id": doc_id,
+        "filename": doc["filename"],
+        "info": info,
+        "version": current_v,
+        "max_version": max_v,
+        "can_undo": current_v > 0,
+        "can_redo": current_v < max_v,
+        "history": doc.get("history", [{
+            "version": 0,
+            "action_title": "Original Document Uploaded",
+            "action_type": "upload",
+            "page": 1,
+            "timestamp": doc.get("updated_at", time.time()),
+        }]),
     }
 
 
@@ -2427,6 +2475,48 @@ def add_page_numbers(doc_id: str, req: PageNumberRequest):
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error applying page numbers: {str(e)}")
+
+
+@app.post("/api/document/{doc_id}/header-footer")
+def apply_header_footer_bates(doc_id: str, req: HeaderFooterRequest):
+    """Apply multi-zone headers, footers, dynamic tokens, and Bates numbering across pages."""
+    doc = get_doc(doc_id)
+    try:
+        new_pdf = PDFEngine.apply_header_footer_bates(
+            doc["current_bytes"],
+            header_left=req.header_left,
+            header_center=req.header_center,
+            header_right=req.header_right,
+            footer_left=req.footer_left,
+            footer_center=req.footer_center,
+            footer_right=req.footer_right,
+            start_page=req.start_page,
+            end_page=req.end_page,
+            skip_first_page=req.skip_first_page,
+            bates_prefix=req.bates_prefix,
+            bates_suffix=req.bates_suffix,
+            bates_start=req.bates_start,
+            bates_digits=req.bates_digits,
+            font_size=req.font_size,
+            font_name=req.font_name,
+            color=req.color,
+            margin_x=req.margin_x,
+            margin_y=req.margin_y,
+            filename=doc["filename"],
+            opacity=req.opacity,
+        )
+        return save_and_bundle(
+            doc_id,
+            new_pdf,
+            page_num=0,
+            message="Headers, footers & Bates numbering applied.",
+            include_info=True,
+            action_type="text",
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error applying headers/footers: {str(e)}")
 
 
 if __name__ == "__main__":

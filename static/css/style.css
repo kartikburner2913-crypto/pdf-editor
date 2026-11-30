@@ -7548,3 +7548,215 @@ body.dark-mode .optimistic-save-badge.saved {
   margin-left: 3px;
 }
 
+/* Tier 1: Session Recovery Banner */
+.session-recovery-banner {
+  max-width: 780px;
+  margin: 0 auto 16px auto;
+  padding: 12px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--accent-color, #4f46e5);
+  background: rgba(79, 70, 229, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.session-recovery-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-main);
+}
+.recovery-banner-sub {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.session-recovery-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* Tier 1: eSign Studio & Vault */
+.esign-studio-card {
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 10px;
+  margin-bottom: 12px;
+  background: var(--bg-secondary, var(--bg-primary));
+}
+.esign-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  gap: 6px;
+}
+.esign-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+.esign-mode-pills {
+  display: inline-flex;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.esign-mode-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  cursor: pointer;
+}
+.esign-mode-btn.active {
+  background: var(--accent-color, #4f46e5);
+  color: #fff;
+}
+.esign-canvas-wrap {
+  border: 1px dashed var(--border-color);
+  border-radius: 8px;
+  background: #ffffff;
+  overflow: hidden;
+  margin-bottom: 6px;
+}
+.esign-canvas-wrap canvas {
+  display: block;
+  width: 100%;
+  height: 110px;
+  cursor: crosshair;
+  touch-action: none;
+}
+.esign-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.esign-color-dots {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.esign-color-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  padding: 0;
+}
+.esign-color-dot.active {
+  border-color: var(--accent-color, #4f46e5);
+  box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.25);
+}
+.esign-draw-btns {
+  display: flex;
+  gap: 4px;
+}
+.btn-xs {
+  padding: 2px 7px;
+  font-size: 11px;
+}
+.esign-action-row {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.esign-vault-container {
+  border-top: 1px solid var(--border-color);
+  padding-top: 8px;
+}
+.esign-vault-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-dim);
+  margin-bottom: 6px;
+}
+.esign-vault-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.esign-vault-empty {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.esign-vault-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: #ffffff;
+  padding: 3px 5px;
+}
+.esign-vault-item img {
+  height: 28px;
+  max-width: 84px;
+  object-fit: contain;
+  cursor: pointer;
+}
+.esign-vault-del {
+  border: none;
+  background: transparent;
+  color: #dc2626;
+  font-weight: 700;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 3px;
+}
+
+/* Tier 1: Header, Footer & Bates */
+.hf-bates-section {
+  margin-top: 14px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 10px;
+}
+.hf-bates-summary {
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  color: var(--text-main);
+  margin-bottom: 8px;
+}
+.hf-token-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+.hf-token-label {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.hf-token-chip {
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-primary);
+  color: var(--text-main);
+  font-size: 10.5px;
+  font-family: monospace;
+  padding: 2px 5px;
+  cursor: pointer;
+}
+.hf-token-chip:hover {
+  border-color: var(--accent-color, #4f46e5);
+}
+.hf-zone-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 5px;
+}
+.hf-zone-input {
+  font-size: 12px;
+  padding: 5px 8px;
+}
+
+

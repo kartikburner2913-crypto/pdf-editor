@@ -163,6 +163,214 @@ class PDFEngine:
             doc.close()
 
     @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
+
+    @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
+
+    @staticmethod
     def get_page_bundle(pdf_bytes: bytes, page_number: int, zoom: float = 1.5) -> Dict[str, Any]:
         """
         High-performance unified page extractor.
@@ -734,6 +942,109 @@ class PDFEngine:
         finally:
             doc.close()
 
+    @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
     # Alias for backward compatibility
     edit_existing_text = edit_text
 
@@ -910,6 +1221,109 @@ class PDFEngine:
             doc.close()
 
     @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
+    @staticmethod
     def _prepare_image_bytes(
         image_bytes: bytes,
         opacity: float = 1.0,
@@ -1024,6 +1438,109 @@ class PDFEngine:
             doc.close()
 
     @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
+    @staticmethod
     def get_annotations(pdf_bytes: bytes, page_num: int) -> List[Dict[str, Any]]:
         """Extract all interactive annotations (sticky notes, stamps, shapes, highlights) on a page."""
         doc = fitz.open(stream=pdf_bytes, filetype="pdf")
@@ -1076,6 +1593,109 @@ class PDFEngine:
             doc.close()
 
     @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
+    @staticmethod
     def delete_annotation(pdf_bytes: bytes, page_num: int, annot_index: int) -> bytes:
         """Delete an annotation from a page."""
         doc = fitz.open(stream=pdf_bytes, filetype="pdf")
@@ -1093,6 +1713,109 @@ class PDFEngine:
         finally:
             doc.close()
 
+    @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
     @staticmethod
     def batch_delete_elements(
         pdf_bytes: bytes,
@@ -1133,6 +1856,109 @@ class PDFEngine:
         finally:
             doc.close()
 
+    @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
     @staticmethod
     def update_annotation(
         pdf_bytes: bytes,
@@ -1202,6 +2028,109 @@ class PDFEngine:
         finally:
             doc.close()
 
+    @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
     @staticmethod
     def reorder_page_layer(
         pdf_bytes: bytes,
@@ -1350,6 +2279,109 @@ class PDFEngine:
             doc.close()
 
     @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
+    @staticmethod
     def add_text_annotations(
         pdf_bytes: bytes,
         annotations: List[Dict[str, Any]]
@@ -1443,6 +2475,109 @@ class PDFEngine:
         finally:
             doc.close()
 
+    @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
     @staticmethod
     def inspect_pdf(pdf_bytes: bytes, max_thumb_size: int = 240) -> Dict[str, Any]:
         """Inspect a PDF file and extract page count, dimensions, encryption status, and first-page thumbnail."""
@@ -1732,6 +2867,109 @@ class PDFEngine:
             doc.close()
 
     @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
+    @staticmethod
     def extract_text(pdf_bytes: bytes) -> str:
         """Extract all text from the PDF formatted with page headers."""
         doc = fitz.open(stream=pdf_bytes, filetype="pdf")
@@ -2015,6 +3253,109 @@ class PDFEngine:
             doc.close()
 
     @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
+    @staticmethod
     def protect_pdf(
         pdf_bytes: bytes,
         user_password: str,
@@ -2157,6 +3498,109 @@ class PDFEngine:
             doc.close()
 
     @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
+    @staticmethod
     def add_form_widget(
         pdf_bytes: bytes,
         page_num: int,
@@ -2239,6 +3683,109 @@ class PDFEngine:
             doc.close()
 
     @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
+    @staticmethod
     def update_form_field(
         pdf_bytes: bytes,
         page_num: int,
@@ -2310,6 +3857,109 @@ class PDFEngine:
             doc.close()
 
     @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
+    @staticmethod
     def delete_form_field(
         pdf_bytes: bytes,
         page_num: int,
@@ -2330,6 +3980,109 @@ class PDFEngine:
         finally:
             doc.close()
 
+    @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
     @staticmethod
     def move_form_field(
         pdf_bytes: bytes,
@@ -2379,6 +4132,109 @@ class PDFEngine:
             doc.close()
 
     @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
+    @staticmethod
     def clear_form_fields(pdf_bytes: bytes) -> bytes:
         """Clear all AcroForm field values across the document."""
         doc = fitz.open(stream=pdf_bytes, filetype="pdf")
@@ -2395,6 +4251,109 @@ class PDFEngine:
         finally:
             doc.close()
 
+    @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
     @staticmethod
     def export_form_data(pdf_bytes: bytes) -> Dict[str, Any]:
         """Export all form fields as a dictionary for JSON/CSV export."""
@@ -2470,6 +4429,109 @@ class PDFEngine:
         finally:
             doc.close()
 
+    @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
     # --- 3. TRUE REDACTION & DOCUMENT SANITIZATION ---
     @staticmethod
     def apply_redactions_with_labels(
@@ -2612,6 +4674,109 @@ class PDFEngine:
         finally:
             doc.close()
 
+    @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
     # --- 5. FREEHAND INK & ANNOTATIONS ---
     @staticmethod
     def add_ink_annotations(
@@ -2651,6 +4816,109 @@ class PDFEngine:
         finally:
             doc.close()
 
+    @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
     @staticmethod
     def add_stamp_annotation(
         pdf_bytes: bytes,
@@ -2694,6 +4962,109 @@ class PDFEngine:
             doc.close()
 
     @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
+    @staticmethod
     def add_sticky_note(
         pdf_bytes: bytes,
         page_num: int,
@@ -2717,6 +5088,109 @@ class PDFEngine:
         finally:
             doc.close()
 
+    @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
     # --- 6. METADATA & SECURITY INSPECTOR ---
     @staticmethod
     def update_metadata(pdf_bytes: bytes, metadata: Dict[str, str]) -> bytes:
@@ -2734,6 +5208,109 @@ class PDFEngine:
         finally:
             doc.close()
 
+    @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
     @staticmethod
     def get_security_and_compliance_info(pdf_bytes: bytes) -> Dict[str, Any]:
         """Comprehensive security, encryption, and compliance audit of the PDF."""
@@ -2800,6 +5377,109 @@ class PDFEngine:
         finally:
             doc.close()
 
+    @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
     @staticmethod
     def duplicate_page(pdf_bytes: bytes, page_num: int) -> bytes:
         """Duplicate a specific page in place."""
@@ -2894,6 +5574,109 @@ class PDFEngine:
         finally:
             doc.close()
 
+    @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
     # --- 8. ADVANCED NEW FEATURES ---
 
     # Feature 1: Table Extraction & Export
@@ -3572,6 +6355,109 @@ class PDFEngine:
         finally:
             doc.close()
 
+    @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
     # Feature 4: Visual Document Comparison
     @staticmethod
     def compare_documents(
@@ -3679,6 +6565,109 @@ class PDFEngine:
             doc.close()
 
     @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
+    @staticmethod
     def convert_pdf_to_images_zip(pdf_bytes: bytes, dpi: int = 150, image_format: str = "png") -> bytes:
         """Convert each PDF page into high-resolution images and return as a ZIP file."""
         doc = fitz.open(stream=pdf_bytes, filetype="pdf")
@@ -3748,6 +6737,109 @@ class PDFEngine:
         finally:
             doc.close()
 
+    @staticmethod
+    def apply_header_footer_bates(
+        pdf_bytes: bytes,
+        header_left: str = "",
+        header_center: str = "",
+        header_right: str = "",
+        footer_left: str = "",
+        footer_center: str = "",
+        footer_right: str = "",
+        start_page: int = 1,
+        end_page: int = 0,
+        skip_first_page: bool = False,
+        bates_prefix: str = "",
+        bates_suffix: str = "",
+        bates_start: int = 1,
+        bates_digits: int = 6,
+        font_size: float = 10.0,
+        font_name: str = "helv",
+        color: Optional[List[float]] = None,
+        margin_x: float = 36.0,
+        margin_y: float = 28.0,
+        filename: str = "document.pdf",
+        opacity: float = 1.0,
+    ) -> bytes:
+        """Apply multi-zone headers, footers, date/filename tokens, and Bates numbering."""
+        zones = (header_left, header_center, header_right, footer_left, footer_center, footer_right)
+        if not any((z or "").strip() for z in zones):
+            raise ValueError("Please specify at least one header or footer zone.")
+
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        col = list(color or [0.2, 0.2, 0.2])
+        if any(c > 1.0 for c in col):
+            col = [c / 255.0 for c in col]
+        alpha = max(0.1, min(1.0, float(opacity)))
+        if alpha < 1.0:
+            # Soften color toward white when opacity < 1 for consistent PDF text appearance
+            col = [1.0 - (1.0 - c) * alpha for c in col]
+
+        digits = max(1, min(12, int(bates_digits or 6)))
+        bates_seq = int(bates_start or 1)
+        today_str = datetime.date.today().isoformat()
+        clean_filename = os.path.basename(filename or "document.pdf")
+
+        def _render_tokens(template: str, page_num: int, total_pages: int, bates_val: str) -> str:
+            return (
+                template
+                .replace("{page}", str(page_num))
+                .replace("{n}", str(page_num))
+                .replace("{total}", str(total_pages))
+                .replace("{date}", today_str)
+                .replace("{filename}", clean_filename)
+                .replace("{bates}", bates_val)
+            )
+
+        try:
+            total = len(doc)
+            effective_end = total if (not end_page or end_page <= 0) else min(total, int(end_page))
+            effective_start = max(1, int(start_page or 1))
+
+            for idx in range(total):
+                page_number = idx + 1
+                if skip_first_page and page_number == 1:
+                    continue
+                if page_number < effective_start or page_number > effective_end:
+                    continue
+
+                page = doc[idx]
+                fn, fontfile = _resolve_page_font(page, font_name)
+                bates_token = f"{bates_prefix or ''}{str(bates_seq).zfill(digits)}{bates_suffix or ''}"
+                bates_seq += 1
+
+                p_w = page.rect.width
+                p_h = page.rect.height
+                top_y = margin_y + font_size
+                bot_y = max(top_y + font_size, p_h - margin_y)
+
+                placements = [
+                    (header_left, "left", top_y),
+                    (header_center, "center", top_y),
+                    (header_right, "right", top_y),
+                    (footer_left, "left", bot_y),
+                    (footer_center, "center", bot_y),
+                    (footer_right, "right", bot_y),
+                ]
+                for raw_tpl, align_pos, y_pos in placements:
+                    tpl = (raw_tpl or "").strip()
+                    if not tpl:
+                        continue
+                    rendered = _render_tokens(tpl, page_number, total, bates_token)
+                    tw = _measure_text_width(rendered, fn, font_size, fontfile)
+                    if align_pos == "center":
+                        x_pos = max(margin_x, (p_w - tw) / 2.0)
+                    elif align_pos == "right":
+                        x_pos = max(margin_x, p_w - margin_x - tw)
+                    else:
+                        x_pos = margin_x
+                    page.insert_text(fitz.Point(x_pos, y_pos), rendered, fontsize=font_size, fontname=fn, color=col)
+
+            output = io.BytesIO()
+            doc.save(output, garbage=3, deflate=True)
+            return output.getvalue()
+        finally:
+            doc.close()
     # =========================================================================
     # ADVANCED FORMAT CONVERSIONS (SmallPDF Parity)
     # =========================================================================

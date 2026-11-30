@@ -147,11 +147,27 @@ def _cache_drop_bytes(doc_id: str) -> None:
 
 
 def _atomic_write_bytes(path: str, content: bytes) -> None:
-    """Write bytes atomically via temp file + os.replace to prevent partial reads."""
+    """Write bytes atomically via temp file + os.replace, retrying transient Windows AV/indexer locks."""
     tmp_path = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
     with open(tmp_path, "wb") as f:
         f.write(content)
-    os.replace(tmp_path, path)
+    for attempt in range(6):
+        try:
+            os.replace(tmp_path, path)
+            return
+        except PermissionError:
+            if attempt == 5:
+                try:
+                    with open(path, "wb") as direct_f:
+                        direct_f.write(content)
+                    return
+                finally:
+                    if os.path.exists(tmp_path):
+                        try:
+                            os.remove(tmp_path)
+                        except OSError:
+                            pass
+            time.sleep(0.015 * (attempt + 1))
 
 
 def _meta_path(doc_id: str) -> str:

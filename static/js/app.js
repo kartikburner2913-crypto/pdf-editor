@@ -441,6 +441,9 @@ document.addEventListener("DOMContentLoaded", () => {
   setupAdvancedFeatures();
   setupPdfCompressionFeature();
   setupLandingToolDirectory();
+  setupEsignStudio();
+  setupHeaderFooterBates();
+  initSessionRecovery();
 });
 
 // Theme Toggle
@@ -629,6 +632,59 @@ function setupUpload() {
   });
 }
 
+async function hydrateWorkspaceFromSession(data, opts = {}) {
+  state.docId = data.doc_id;
+  state.filename = data.filename;
+  state.docInfo = data.info;
+  state.fileSize = opts.fileSize !== undefined ? opts.fileSize : (state.fileSize || 0);
+  state.docVersion = data.version !== undefined ? data.version : 0;
+  if (state.pageBundleCache) state.pageBundleCache.clear();
+
+  state.totalPages = data.info.page_count;
+  const targetPage = Math.max(1, Math.min(state.totalPages, parseInt(opts.page || 1, 10) || 1));
+  state.currentPage = targetPage;
+
+  activeFilename.textContent = state.filename;
+  totalPagesSpan.textContent = state.totalPages;
+  pageNumberInput.value = targetPage;
+  pageNumberInput.max = state.totalPages;
+
+  const pageMeta = state.docInfo && state.docInfo.pages && state.docInfo.pages[targetPage - 1];
+  if (pageMeta) {
+    state.pageWidthPt = pageMeta.width;
+    state.pageHeightPt = pageMeta.height;
+  }
+
+  document.querySelectorAll("#continuousPagesContainer, #continuousAfterContainer, .continuous-pages-container, .page-slot").forEach(el => el.remove());
+
+  uploadSection.style.display = "none";
+  workspaceSection.style.display = "flex";
+  topNavActions.style.display = "flex";
+
+  state.zoom = (opts.zoom && opts.zoom > 0) ? opts.zoom : calculateOptimalZoom("fit-page");
+  updateZoomSelectLabel();
+
+  updateUndoRedoButtons(Boolean(data.can_undo), Boolean(data.can_redo), false);
+  state.historyTimeline = data.history || [{
+    version: 0,
+    action_title: "Original Document Uploaded",
+    action_type: "upload",
+    page: 1,
+    timestamp: new Date().toISOString()
+  }];
+  if (typeof renderHistoryDrawerTimeline === "function") renderHistoryDrawerTimeline();
+  updatePageOrderInput();
+  if (typeof splitState !== "undefined") {
+    splitState.selectedPages.clear();
+    splitState.lastClickedPage = null;
+  }
+  populateThumbnails();
+  if (typeof renderSplitViews === "function") renderSplitViews();
+  await loadPage(state.currentPage);
+  updateSecurityTabUI();
+  saveActiveSessionMeta();
+}
+
 async function handlePdfUpload(file, password = null) {
   if (!file || !file.name.toLowerCase().endsWith(".pdf")) {
     showToast("Please select a valid PDF file.", "error");
@@ -640,6 +696,7 @@ async function handlePdfUpload(file, password = null) {
     const oldDocId = state.docId;
     fetch(`/api/document/${oldDocId}/close`, { method: "POST", keepalive: true }).catch(() => {});
   }
+  clearRecoveryMeta();
 
   showToast("Uploading and parsing document...", "info");
   setLoading(true, "Parsing PDF...");
@@ -669,49 +726,8 @@ async function handlePdfUpload(file, password = null) {
       return;
     }
 
-    state.totalPages = data.info.page_count;
-    state.currentPage = 1;
-
-    activeFilename.textContent = state.filename;
-    totalPagesSpan.textContent = state.totalPages;
-    pageNumberInput.value = 1;
-    pageNumberInput.max = state.totalPages;
-
-    const firstPage = state.docInfo && state.docInfo.pages && state.docInfo.pages[0];
-    if (firstPage) {
-      state.pageWidthPt = firstPage.width;
-      state.pageHeightPt = firstPage.height;
-    }
-
-    // Purge any legacy continuous containers from previous sessions
-    document.querySelectorAll("#continuousPagesContainer, #continuousAfterContainer, .continuous-pages-container, .page-slot").forEach(el => el.remove());
-
-    uploadSection.style.display = "none";
-    workspaceSection.style.display = "flex";
-    topNavActions.style.display = "flex";
-
-    // Auto-fit page on initial document load
-    state.zoom = calculateOptimalZoom("fit-page");
-    updateZoomSelectLabel();
-
-    updateUndoRedoButtons(false, false);
-    state.historyTimeline = data.history || [{
-      version: 0,
-      action_title: "Original Document Uploaded",
-      action_type: "upload",
-      page: 1,
-      timestamp: new Date().toISOString()
-    }];
-    if (typeof renderHistoryDrawerTimeline === "function") renderHistoryDrawerTimeline();
-    updatePageOrderInput();
-    if (typeof splitState !== "undefined") {
-      splitState.selectedPages.clear();
-      splitState.lastClickedPage = null;
-    }
-    populateThumbnails();
-    if (typeof renderSplitViews === "function") renderSplitViews();
-    await loadPage(state.currentPage);
-    updateSecurityTabUI();
+    await saveRecoveryFileToIDB(data.doc_id, data.filename, file);
+    await hydrateWorkspaceFromSession(data, { fileSize: file.size, page: 1 });
     showToast("Document loaded into studio!", "success");
 
     if (state.pendingTargetTab) {
@@ -6800,8 +6816,9 @@ function setupToolActions() {
           body: JSON.stringify(payload)
         });
         if (!res.ok) throw new Error("Failed to apply page numbers");
+        const data = await res.json();
         showToast("Page numbers applied!", "success");
-        updateUndoRedoButtons(true, false);
+        syncMutationTimeline(data);
         await loadPage(state.currentPage);
       } catch (err) {
         showToast(err.message, "error");
@@ -12451,6 +12468,7 @@ window.closePasswordPromptModal = function() {
       fetch(`/api/document/${state.docId}/close`, { method: "POST" }).catch(() => {});
       state.docId = null;
     }
+    clearRecoveryMeta();
     uploadSection.style.display = "block";
     workspaceSection.style.display = "none";
     topNavActions.style.display = "none";
@@ -12632,14 +12650,10 @@ async function updateSecurityTabUI() {
   if (protectCard) protectCard.style.display = "block";
 }
 
-// Zero-Retention Security: Scrub session from server RAM/disk when user navigates away
+// Snapshot current page & zoom on page unload so browser refresh can resume seamlessly via GET /resume.
 window.addEventListener("beforeunload", () => {
   if (state.docId) {
-    if (navigator.sendBeacon) {
-      navigator.sendBeacon(`/api/document/${state.docId}/close`);
-    } else {
-      fetch(`/api/document/${state.docId}/close`, { method: "POST", keepalive: true }).catch(() => {});
-    }
+    saveActiveSessionMeta();
   }
 });
 
@@ -12831,6 +12845,469 @@ function setupLandingToolDirectory() {
       filterToolsDirectory();
     });
   });
+}
+
+// ==========================================================================
+// Tier 1 Feature 1: Interactive eSign Studio & Saved Signature Vault
+// ==========================================================================
+
+const ESIGN_STORAGE_KEY = "pdf_studio_saved_signatures";
+const ESIGN_MAX_VAULT = 6;
+
+function _dataUrlToPngFile(dataUrl, filename = "signature.png") {
+  const parts = dataUrl.split(",");
+  const mime = (parts[0].match(/:(.*?);/) || [])[1] || "image/png";
+  const binary = atob(parts[1]);
+  const arr = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    arr[i] = binary.charCodeAt(i);
+  }
+  return new File([arr], filename, { type: mime });
+}
+
+function setupEsignStudio() {
+  const canvas = document.getElementById("esignCanvas");
+  const typePreview = document.getElementById("esignTypePreview");
+  if (!canvas) return;
+
+  const btnDrawMode = document.getElementById("btnEsignModeDraw");
+  const btnTypeMode = document.getElementById("btnEsignModeType");
+  const drawPanel = document.getElementById("esignDrawPanel");
+  const typePanel = document.getElementById("esignTypePanel");
+  const typeInput = document.getElementById("esignTypeInput");
+  const fontSelect = document.getElementById("esignFontStyle");
+  const btnUndoStroke = document.getElementById("btnEsignUndo");
+  const btnClearPad = document.getElementById("btnEsignClear");
+  const btnSaveVault = document.getElementById("btnEsignSaveVault");
+  const btnPlaceSig = document.getElementById("btnEsignPlaceCanvas");
+  const vaultList = document.getElementById("esignVaultList");
+  const vaultCount = document.getElementById("esignVaultCount");
+  const colorDots = document.querySelectorAll("#esignInkColors .esign-color-dot");
+
+  const ctx = canvas.getContext("2d");
+  let activeMode = "draw";
+  let inkColor = "#111827";
+  let isDrawing = false;
+  let strokes = [];
+  let currentStroke = null;
+
+  function redrawDrawCanvas() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    for (const stroke of strokes) {
+      if (!stroke.points.length) continue;
+      ctx.strokeStyle = stroke.color;
+      ctx.lineWidth = stroke.width;
+      ctx.beginPath();
+      ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
+      for (let i = 1; i < stroke.points.length; i++) {
+        ctx.lineTo(stroke.points[i].x, stroke.points[i].y);
+      }
+      if (stroke.points.length === 1) {
+        ctx.lineTo(stroke.points[0].x + 0.1, stroke.points[0].y + 0.1);
+      }
+      ctx.stroke();
+    }
+  }
+
+  function renderTypedSignature() {
+    if (!typePreview) return;
+    const tctx = typePreview.getContext("2d");
+    tctx.clearRect(0, 0, typePreview.width, typePreview.height);
+    const val = (typeInput?.value || "").trim();
+    if (!val) return;
+    const fontCss = fontSelect?.value || "'Brush Script MT', cursive";
+    let size = 46;
+    tctx.fillStyle = inkColor;
+    tctx.textBaseline = "middle";
+    tctx.textAlign = "center";
+    while (size > 18) {
+      tctx.font = `${size}px ${fontCss}`;
+      if (tctx.measureText(val).width <= typePreview.width - 24) break;
+      size -= 2;
+    }
+    tctx.fillText(val, typePreview.width / 2, typePreview.height / 2);
+  }
+
+  function getPointerPos(ev) {
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / Math.max(1, rect.width);
+    const scaleY = canvas.height / Math.max(1, rect.height);
+    return {
+      x: (ev.clientX - rect.left) * scaleX,
+      y: (ev.clientY - rect.top) * scaleY,
+    };
+  }
+
+  canvas.addEventListener("pointerdown", (ev) => {
+    ev.preventDefault();
+    canvas.setPointerCapture?.(ev.pointerId);
+    isDrawing = true;
+    currentStroke = { color: inkColor, width: 3.2, points: [getPointerPos(ev)] };
+    strokes.push(currentStroke);
+    redrawDrawCanvas();
+  });
+
+  canvas.addEventListener("pointermove", (ev) => {
+    if (!isDrawing || !currentStroke) return;
+    currentStroke.points.push(getPointerPos(ev));
+    redrawDrawCanvas();
+  });
+
+  const stopDraw = () => {
+    isDrawing = false;
+    currentStroke = null;
+  };
+  canvas.addEventListener("pointerup", stopDraw);
+  canvas.addEventListener("pointercancel", stopDraw);
+
+  colorDots.forEach(dot => {
+    dot.addEventListener("click", () => {
+      colorDots.forEach(d => d.classList.remove("active"));
+      dot.classList.add("active");
+      inkColor = dot.dataset.color || "#111827";
+      renderTypedSignature();
+    });
+  });
+
+  if (btnDrawMode && btnTypeMode) {
+    btnDrawMode.addEventListener("click", () => {
+      activeMode = "draw";
+      btnDrawMode.classList.add("active");
+      btnTypeMode.classList.remove("active");
+      if (drawPanel) drawPanel.style.display = "block";
+      if (typePanel) typePanel.style.display = "none";
+    });
+    btnTypeMode.addEventListener("click", () => {
+      activeMode = "type";
+      btnTypeMode.classList.add("active");
+      btnDrawMode.classList.remove("active");
+      if (drawPanel) drawPanel.style.display = "none";
+      if (typePanel) typePanel.style.display = "block";
+      renderTypedSignature();
+    });
+  }
+
+  if (typeInput) typeInput.addEventListener("input", renderTypedSignature);
+  if (fontSelect) fontSelect.addEventListener("change", renderTypedSignature);
+
+  if (btnUndoStroke) {
+    btnUndoStroke.addEventListener("click", () => {
+      strokes.pop();
+      redrawDrawCanvas();
+    });
+  }
+  if (btnClearPad) {
+    btnClearPad.addEventListener("click", () => {
+      strokes = [];
+      redrawDrawCanvas();
+    });
+  }
+
+  function exportActiveSignatureDataUrl() {
+    if (activeMode === "type") {
+      if (!typePreview || !(typeInput?.value || "").trim()) return null;
+      renderTypedSignature();
+      return typePreview.toDataURL("image/png");
+    }
+    if (!strokes.length) return null;
+    return canvas.toDataURL("image/png");
+  }
+
+  function loadVault() {
+    try {
+      const raw = localStorage.getItem(ESIGN_STORAGE_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function saveVault(list) {
+    try {
+      localStorage.setItem(ESIGN_STORAGE_KEY, JSON.stringify(list.slice(0, ESIGN_MAX_VAULT)));
+    } catch (_) {}
+  }
+
+  function renderVault() {
+    if (!vaultList) return;
+    const list = loadVault();
+    if (vaultCount) vaultCount.textContent = String(list.length);
+    vaultList.innerHTML = "";
+    if (!list.length) {
+      vaultList.innerHTML = `<span class="esign-vault-empty">Draw or type above and click Save to reuse in 1 click.</span>`;
+      return;
+    }
+    list.forEach((dataUrl, idx) => {
+      const item = document.createElement("div");
+      item.className = "esign-vault-item";
+      const img = document.createElement("img");
+      img.src = dataUrl;
+      img.alt = `Saved signature ${idx + 1}`;
+      img.title = "Click to place signature on page";
+      img.addEventListener("click", () => {
+        if (!state.docId) return showToast("Open a PDF first.", "error");
+        handleImageFileForPlacement(_dataUrlToPngFile(dataUrl, `signature_${idx + 1}.png`));
+      });
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "esign-vault-del";
+      del.title = "Remove saved signature";
+      del.textContent = "×";
+      del.addEventListener("click", () => {
+        const updated = loadVault().filter((_, i) => i !== idx);
+        saveVault(updated);
+        renderVault();
+      });
+      item.appendChild(img);
+      item.appendChild(del);
+      vaultList.appendChild(item);
+    });
+  }
+
+  if (btnSaveVault) {
+    btnSaveVault.addEventListener("click", () => {
+      const url = exportActiveSignatureDataUrl();
+      if (!url) return showToast("Draw or type a signature first.", "error");
+      const list = loadVault();
+      list.unshift(url);
+      saveVault(list);
+      renderVault();
+      showToast("Signature saved to browser vault!", "success");
+    });
+  }
+
+  if (btnPlaceSig) {
+    btnPlaceSig.addEventListener("click", () => {
+      if (!state.docId) return showToast("Open a PDF first.", "error");
+      const url = exportActiveSignatureDataUrl();
+      if (!url) return showToast("Draw or type a signature first.", "error");
+      handleImageFileForPlacement(_dataUrlToPngFile(url, "signature.png"));
+    });
+  }
+
+  renderVault();
+}
+
+// ==========================================================================
+// Tier 1 Feature 2: Header, Footer & Bates Numbering Builder
+// ==========================================================================
+
+function setupHeaderFooterBates() {
+  const btnApply = document.getElementById("btnApplyHeaderFooter");
+  if (!btnApply) return;
+
+  const zoneInputs = Array.from(document.querySelectorAll(".hf-zone-input"));
+  let lastFocusedInput = document.getElementById("hfFooterCenter") || zoneInputs[0] || null;
+  zoneInputs.forEach(inp => {
+    inp.addEventListener("focus", () => { lastFocusedInput = inp; });
+  });
+
+  document.querySelectorAll(".hf-token-chip").forEach(chip => {
+    chip.addEventListener("click", () => {
+      const target = lastFocusedInput || document.getElementById("hfFooterCenter");
+      if (!target) return;
+      const token = chip.dataset.token || "";
+      const start = target.selectionStart ?? target.value.length;
+      const end = target.selectionEnd ?? target.value.length;
+      target.value = target.value.slice(0, start) + token + target.value.slice(end);
+      target.focus();
+    });
+  });
+
+  btnApply.addEventListener("click", async () => {
+    if (!state.docId) return showToast("No document loaded.", "error");
+    const payload = {
+      header_left: (document.getElementById("hfHeaderLeft")?.value || "").trim(),
+      header_center: (document.getElementById("hfHeaderCenter")?.value || "").trim(),
+      header_right: (document.getElementById("hfHeaderRight")?.value || "").trim(),
+      footer_left: (document.getElementById("hfFooterLeft")?.value || "").trim(),
+      footer_center: (document.getElementById("hfFooterCenter")?.value || "").trim(),
+      footer_right: (document.getElementById("hfFooterRight")?.value || "").trim(),
+      bates_prefix: document.getElementById("hfBatesPrefix")?.value || "",
+      bates_start: parseInt(document.getElementById("hfBatesStart")?.value || "1", 10) || 1,
+      bates_digits: parseInt(document.getElementById("hfBatesDigits")?.value || "6", 10) || 6,
+      start_page: parseInt(document.getElementById("hfStartPage")?.value || "1", 10) || 1,
+      end_page: parseInt(document.getElementById("hfEndPage")?.value || "0", 10) || 0,
+      skip_first_page: Boolean(document.getElementById("hfSkipFirst")?.checked),
+      font_name: document.getElementById("hfFont")?.value || "helv",
+      font_size: parseFloat(document.getElementById("hfFontSize")?.value || "9.5") || 9.5,
+      color: hexToRgb(document.getElementById("hfColor")?.value || "#333333"),
+    };
+
+    if (![payload.header_left, payload.header_center, payload.header_right, payload.footer_left, payload.footer_center, payload.footer_right].some(Boolean)) {
+      return showToast("Enter at least one header or footer zone.", "error");
+    }
+
+    setLoading(true, "Applying headers, footers & Bates numbers...");
+    try {
+      const res = await fetch(`/api/document/${state.docId}/header-footer`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Failed to apply headers/footers.");
+      syncMutationTimeline(data);
+      showToast(data.message || "Headers, footers & Bates numbering applied!", "success");
+      await loadPage(state.currentPage);
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      setLoading(false);
+    }
+  });
+}
+
+// ==========================================================================
+// Tier 1 Feature 3: Session Recovery & Refresh Protection
+// ==========================================================================
+
+const SESSION_META_KEY = "pdf_studio_active_session";
+const IDB_NAME = "pdfStudioRecoveryDB";
+const IDB_STORE = "documents";
+
+function saveActiveSessionMeta() {
+  try {
+    if (!state.docId) return;
+    sessionStorage.setItem(SESSION_META_KEY, JSON.stringify({
+      docId: state.docId,
+      filename: state.filename || "document.pdf",
+      currentPage: state.currentPage || 1,
+      zoom: state.zoom || 1.0,
+      fileSize: state.fileSize || 0,
+      updatedAt: Date.now(),
+    }));
+  } catch (_) {}
+}
+
+function clearRecoveryMeta() {
+  try {
+    sessionStorage.removeItem(SESSION_META_KEY);
+  } catch (_) {}
+  try {
+    if (typeof indexedDB !== "undefined") {
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(IDB_STORE)) {
+          req.result.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction(IDB_STORE, "readwrite");
+        tx.objectStore(IDB_STORE).clear();
+        tx.oncomplete = () => db.close();
+      };
+    }
+  } catch (_) {}
+}
+
+function saveRecoveryFileToIDB(docId, filename, file) {
+  return new Promise((resolve) => {
+    try {
+      if (typeof indexedDB === "undefined" || !file || file.size > 35 * 1024 * 1024) {
+        return resolve(false);
+      }
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(IDB_STORE)) {
+          req.result.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction(IDB_STORE, "readwrite");
+        tx.objectStore(IDB_STORE).put({ docId, filename, blob: file, savedAt: Date.now() }, "latest");
+        tx.oncomplete = () => { db.close(); resolve(true); };
+        tx.onerror = () => { db.close(); resolve(false); };
+      };
+      req.onerror = () => resolve(false);
+    } catch (_) {
+      resolve(false);
+    }
+  });
+}
+
+function getRecoveryFileFromIDB() {
+  return new Promise((resolve) => {
+    try {
+      if (typeof indexedDB === "undefined") return resolve(null);
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(IDB_STORE)) {
+          req.result.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction(IDB_STORE, "readonly");
+        const getReq = tx.objectStore(IDB_STORE).get("latest");
+        getReq.onsuccess = () => { db.close(); resolve(getReq.result || null); };
+        getReq.onerror = () => { db.close(); resolve(null); };
+      };
+      req.onerror = () => resolve(null);
+    } catch (_) {
+      resolve(null);
+    }
+  });
+}
+
+async function initSessionRecovery() {
+  const banner = document.getElementById("sessionRecoveryBanner");
+  const titleEl = document.getElementById("recoveryBannerTitle");
+  const subEl = document.getElementById("recoveryBannerSub");
+  const btnResume = document.getElementById("btnResumeSession");
+  const btnDismiss = document.getElementById("btnDismissRecovery");
+
+  let savedMeta = null;
+  try {
+    const raw = sessionStorage.getItem(SESSION_META_KEY);
+    if (raw) savedMeta = JSON.parse(raw);
+  } catch (_) {}
+
+  // Case 1: Same browser tab refreshed — attempt seamless live reconnect via GET /resume
+  if (savedMeta && savedMeta.docId) {
+    try {
+      const res = await fetch(`/api/document/${savedMeta.docId}/resume`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.info && data.info.page_count > 0) {
+          await hydrateWorkspaceFromSession(data, {
+            page: savedMeta.currentPage || 1,
+            zoom: savedMeta.zoom || null,
+            fileSize: savedMeta.fileSize || 0,
+          });
+          showToast(`Resumed "${data.filename}" (v${data.version ?? 0})`, "success");
+          return;
+        }
+      }
+    } catch (_) {}
+  }
+
+  // Case 2: Server session expired / restarted, check IndexedDB backup for 1-click re-upload
+  const backup = await getRecoveryFileFromIDB();
+  if (backup && backup.blob && banner && btnResume) {
+    if (titleEl) titleEl.textContent = `Reconnect "${backup.filename || "document.pdf"}"`;
+    if (subEl) subEl.textContent = "Server session expired or restarted. Click Resume to re-open from local browser cache.";
+    banner.style.display = "flex";
+
+    btnResume.addEventListener("click", async () => {
+      banner.style.display = "none";
+      const fileObj = backup.blob instanceof File
+        ? backup.blob
+        : new File([backup.blob], backup.filename || "recovered.pdf", { type: "application/pdf" });
+      await handlePdfUpload(fileObj);
+    });
+
+    if (btnDismiss) {
+      btnDismiss.addEventListener("click", () => {
+        banner.style.display = "none";
+        clearRecoveryMeta();
+      });
+    }
+  }
 }
 
 

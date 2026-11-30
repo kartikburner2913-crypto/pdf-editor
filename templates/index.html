@@ -120,6 +120,20 @@
         <p>Edit text natively, author interactive AcroForms, place true redactions, extract tables to Excel, measure drawings, and optimize documents in real-time.</p>
       </div>
 
+      <div id="sessionRecoveryBanner" class="session-recovery-banner" style="display: none;">
+        <div class="session-recovery-info">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+          <div>
+            <strong id="recoveryBannerTitle">Previous document available</strong>
+            <div id="recoveryBannerSub" class="recovery-banner-sub">Reconnect your previous PDF from browser storage.</div>
+          </div>
+        </div>
+        <div class="session-recovery-actions">
+          <button type="button" id="btnResumeSession" class="btn btn-primary btn-sm">Resume PDF</button>
+          <button type="button" id="btnDismissRecovery" class="btn btn-outline btn-sm">Dismiss</button>
+        </div>
+      </div>
+
       <div class="dropzone" id="dropZone">
         <div class="dropzone-inner">
           <div class="drop-icon-box">
@@ -1063,6 +1077,60 @@
               </p>
             </div>
 
+            <!-- Interactive eSign Studio & Vault -->
+            <div id="esignStudioCard" class="esign-studio-card">
+              <div class="esign-header-row">
+                <span class="esign-title">eSign Studio &amp; Signature Vault</span>
+                <div class="esign-mode-pills">
+                  <button type="button" id="btnEsignModeDraw" class="esign-mode-btn active">Draw</button>
+                  <button type="button" id="btnEsignModeType" class="esign-mode-btn">Type</button>
+                </div>
+              </div>
+
+              <div id="esignDrawPanel">
+                <div class="esign-canvas-wrap">
+                  <canvas id="esignCanvas" width="440" height="150"></canvas>
+                </div>
+                <div class="esign-toolbar">
+                  <div class="esign-color-dots" id="esignInkColors">
+                    <button type="button" class="esign-color-dot active" data-color="#111827" style="background:#111827;" title="Ink Black"></button>
+                    <button type="button" class="esign-color-dot" data-color="#1e3a8a" style="background:#1e3a8a;" title="Navy Blue"></button>
+                    <button type="button" class="esign-color-dot" data-color="#2563eb" style="background:#2563eb;" title="Royal Blue"></button>
+                    <button type="button" class="esign-color-dot" data-color="#991b1b" style="background:#991b1b;" title="Crimson"></button>
+                  </div>
+                  <div class="esign-draw-btns">
+                    <button type="button" id="btnEsignUndo" class="btn btn-outline btn-xs" title="Undo last stroke">Undo</button>
+                    <button type="button" id="btnEsignClear" class="btn btn-outline btn-xs" title="Clear signature pad">Clear</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="esignTypePanel" style="display: none;">
+                <input type="text" id="esignTypeInput" class="form-control" placeholder="Type full name or initials..." style="margin-bottom: 6px;" />
+                <select id="esignFontStyle" class="form-control" style="margin-bottom: 6px;">
+                  <option value="'Brush Script MT', 'Segoe Script', cursive">Script Signature</option>
+                  <option value="italic Georgia, serif">Classic Italic Serif</option>
+                  <option value="'Times New Roman', serif">Formal Serif</option>
+                  <option value="'Courier New', monospace">Typewriter / Initials</option>
+                </select>
+                <div class="esign-canvas-wrap">
+                  <canvas id="esignTypePreview" width="440" height="110"></canvas>
+                </div>
+              </div>
+
+              <div class="esign-action-row">
+                <button type="button" id="btnEsignSaveVault" class="btn btn-outline btn-sm" style="flex: 1;">Save to Vault</button>
+                <button type="button" id="btnEsignPlaceCanvas" class="btn btn-primary btn-sm" style="flex: 1.3;">Place Signature</button>
+              </div>
+
+              <div id="esignVaultContainer" class="esign-vault-container">
+                <div class="esign-vault-label">Saved Signatures (<span id="esignVaultCount">0</span>)</div>
+                <div id="esignVaultList" class="esign-vault-list">
+                  <span class="esign-vault-empty">Draw or type above and click Save to reuse in 1 click.</span>
+                </div>
+              </div>
+            </div>
+
             <!-- Image Sidebar Dropzone & Paste Action -->
             <div class="image-sidebar-dropzone" id="imageSidebarDropzone">
               <input type="file" id="imagePlacementInput" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/tiff,image/svg+xml" class="image-file-hidden-input" />
@@ -1600,6 +1668,81 @@
             <button id="btnApplyPageNumbers" class="btn btn-primary btn-block">
               <span>Apply Page Numbers</span>
             </button>
+
+            <details id="headerFooterBatesSection" class="hf-bates-section" open>
+              <summary class="hf-bates-summary">Headers, Footers &amp; Bates Numbering</summary>
+              <div class="hf-token-bar">
+                <span class="hf-token-label">Insert token:</span>
+                <button type="button" class="hf-token-chip" data-token="{page}">{page}</button>
+                <button type="button" class="hf-token-chip" data-token="{total}">{total}</button>
+                <button type="button" class="hf-token-chip" data-token="{date}">{date}</button>
+                <button type="button" class="hf-token-chip" data-token="{filename}">{filename}</button>
+                <button type="button" class="hf-token-chip" data-token="{bates}">{bates}</button>
+              </div>
+
+              <div class="hf-zone-grid">
+                <input type="text" id="hfHeaderLeft" class="form-control hf-zone-input" placeholder="Header Left" />
+                <input type="text" id="hfHeaderCenter" class="form-control hf-zone-input" placeholder="Header Center" />
+                <input type="text" id="hfHeaderRight" class="form-control hf-zone-input" placeholder="Header Right" />
+                <input type="text" id="hfFooterLeft" class="form-control hf-zone-input" placeholder="Footer Left" />
+                <input type="text" id="hfFooterCenter" class="form-control hf-zone-input" placeholder="Footer Center (e.g. Page {page} of {total})" />
+                <input type="text" id="hfFooterRight" class="form-control hf-zone-input" placeholder="Footer Right (e.g. {bates})" />
+              </div>
+
+              <div class="form-row" style="margin-top: 8px;">
+                <div class="form-group col">
+                  <label for="hfBatesPrefix">Bates Prefix:</label>
+                  <input type="text" id="hfBatesPrefix" value="" placeholder="EX-" class="form-control" />
+                </div>
+                <div class="form-group col">
+                  <label for="hfBatesStart">Bates Start #:</label>
+                  <input type="number" id="hfBatesStart" value="1" min="0" class="form-control" />
+                </div>
+                <div class="form-group col">
+                  <label for="hfBatesDigits">Digits:</label>
+                  <input type="number" id="hfBatesDigits" value="6" min="1" max="10" class="form-control" />
+                </div>
+              </div>
+
+              <div class="form-row">
+                <div class="form-group col">
+                  <label for="hfStartPage">From Page:</label>
+                  <input type="number" id="hfStartPage" value="1" min="1" class="form-control" />
+                </div>
+                <div class="form-group col">
+                  <label for="hfEndPage">To Page (0=All):</label>
+                  <input type="number" id="hfEndPage" value="0" min="0" class="form-control" />
+                </div>
+              </div>
+
+              <div class="form-row">
+                <div class="form-group col">
+                  <label for="hfFont">Font:</label>
+                  <select id="hfFont" class="form-control">
+                    <option value="helv">Helvetica</option>
+                    <option value="times">Times Roman</option>
+                    <option value="couri">Courier</option>
+                  </select>
+                </div>
+                <div class="form-group col">
+                  <label for="hfFontSize">Size:</label>
+                  <input type="number" id="hfFontSize" value="9.5" min="6" max="24" step="0.5" class="form-control" />
+                </div>
+                <div class="form-group col">
+                  <label for="hfColor">Color:</label>
+                  <input type="color" id="hfColor" value="#333333" class="form-control color-picker" />
+                </div>
+              </div>
+
+              <label class="checkbox-row" style="display:flex;align-items:center;gap:6px;font-size:12px;margin-bottom:8px;">
+                <input type="checkbox" id="hfSkipFirst" />
+                <span>Skip Page 1 (cover page)</span>
+              </label>
+
+              <button type="button" id="btnApplyHeaderFooter" class="btn btn-outline btn-block">
+                <span>Apply Headers, Footers &amp; Bates</span>
+              </button>
+            </details>
           </div>
 
           <!-- 8. SPLIT & EXTRACT -->
