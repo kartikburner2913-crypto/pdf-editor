@@ -15,6 +15,14 @@ from typing import List, Dict, Any, Optional, Tuple, Union
 import pymupdf as fitz
 from PIL import Image
 
+from app.engine.fonts import (
+    extract_font_family_and_weight as _extract_font_family_and_weight_impl,
+    measure_text_width as _measure_text_width,
+    normalize_font_name as _normalize_font_name_impl,
+    resolve_page_font as _resolve_page_font,
+)
+from app.engine.office_convert import try_libreoffice_to_pdf
+
 class PDFEngine:
     """Core PDF manipulation engine utilizing PyMuPDF."""
 
@@ -490,148 +498,12 @@ class PDFEngine:
     @staticmethod
     def _extract_font_family_and_weight(raw_font: str, flags: int = 0) -> Tuple[str, int, str]:
         """Extract clean font family, numeric weight (100-900), and style (normal/italic) from font name and flags."""
-        if not raw_font:
-            return ("Helvetica", 400, "normal")
-            
-        clean = raw_font.strip()
-        # 1. Strip 6-char subset prefix (e.g. 'ABCDEF+FontName')
-        if "+" in clean and len(clean.split("+")[0]) == 6:
-            clean = clean.split("+", 1)[1]
-            
-        fn_lower = clean.lower()
-        
-        # 2. Detect style
-        is_italic = bool(flags & 2) or ("italic" in fn_lower) or ("oblique" in fn_lower) or ("-it" in fn_lower)
-        style = "italic" if is_italic else "normal"
-        
-        # 3. Detect weight
-        is_bold_flag = bool(flags & 16)
-        if "black" in fn_lower or "heavy" in fn_lower:
-            weight = 900
-        elif "extrabold" in fn_lower or "ultrabold" in fn_lower:
-            weight = 800
-        elif "semibold" in fn_lower or "demibold" in fn_lower:
-            weight = 600
-        elif "bold" in fn_lower or is_bold_flag or "-bo" in fn_lower:
-            weight = 700
-        elif "medium" in fn_lower:
-            weight = 500
-        elif "light" in fn_lower or "thin" in fn_lower or "hairline" in fn_lower:
-            weight = 300
-        else:
-            weight = 400
-            
-        # 4. Extract family name
-        base_name = re.split(r"[-_,]", clean)[0]
-        base_name = re.sub(r"(PSMT|PS|MT|OTF|TTF|Pro|Std)$", "", base_name, flags=re.IGNORECASE).strip()
-        spaced_name = re.sub(r"([a-z])([A-Z])", r"\1 \2", base_name)
-        
-        lower_spaced = spaced_name.lower().replace(" ", "")
-        if "times" in lower_spaced or "roman" in lower_spaced:
-            family = "Times New Roman"
-        elif "arial" in lower_spaced:
-            family = "Arial"
-        elif "helv" in lower_spaced:
-            family = "Helvetica"
-        elif "calibri" in lower_spaced or "aptos" in lower_spaced:
-            family = "Calibri"
-        elif "courier" in lower_spaced:
-            family = "Courier New"
-        elif "segoe" in lower_spaced:
-            family = "Segoe UI"
-        elif "roboto" in lower_spaced and "mono" in lower_spaced:
-            family = "Roboto Mono"
-        elif "roboto" in lower_spaced:
-            family = "Roboto"
-        elif "opensans" in lower_spaced:
-            family = "Open Sans"
-        elif "inter" in lower_spaced:
-            family = "Inter"
-        elif "montserrat" in lower_spaced:
-            family = "Montserrat"
-        elif "poppins" in lower_spaced:
-            family = "Poppins"
-        elif "lato" in lower_spaced:
-            family = "Lato"
-        elif "georgia" in lower_spaced:
-            family = "Georgia"
-        elif "garamond" in lower_spaced:
-            family = "Garamond"
-        elif "merriweather" in lower_spaced:
-            family = "Merriweather"
-        elif "playfair" in lower_spaced:
-            family = "Playfair Display"
-        elif "lora" in lower_spaced:
-            family = "Lora"
-        elif "verdana" in lower_spaced:
-            family = "Verdana"
-        elif "tahoma" in lower_spaced:
-            family = "Tahoma"
-        elif "trebuchet" in lower_spaced:
-            family = "Trebuchet MS"
-        elif "centurygothic" in lower_spaced:
-            family = "Century Gothic"
-        elif "jetbrains" in lower_spaced:
-            family = "JetBrains Mono"
-        elif "consolas" in lower_spaced:
-            family = "Consolas"
-        elif "fira" in lower_spaced:
-            family = "Fira Code" if "code" in lower_spaced else "Fira Sans"
-        elif spaced_name:
-            family = spaced_name
-        else:
-            family = "Helvetica"
-            
-        return (family, weight, style)
+        return _extract_font_family_and_weight_impl(raw_font, flags)
 
     @staticmethod
     def _normalize_font_name(font_name: str, is_bold: bool = False, is_italic: bool = False) -> str:
         """Map generic / css font names and style flags to PyMuPDF standard 14 font identifiers."""
-        if not font_name:
-            base = "helv"
-        else:
-            fn = font_name.lower().strip()
-            if "bold" in fn or "-bo" in fn or "black" in fn or "heavy" in fn or fn == "b" or fn in ["hebo", "tibo", "cobo"]:
-                is_bold = True
-            if "italic" in fn or "oblique" in fn or "-it" in fn or fn == "i" or fn in ["heit", "tiit", "coit"]:
-                is_italic = True
-            
-            if "time" in fn or "roman" in fn or "serif" in fn or "tiro" in fn or "georgia" in fn or "merriweather" in fn or "playfair" in fn or "lora" in fn or "garamond" in fn:
-                base = "times"
-            elif "courier" in fn or "mono" in fn or "typewriter" in fn or "cour" in fn or "jetbrains" in fn or "consolas" in fn or "robotomono" in fn:
-                base = "couri"
-            elif "symbol" in fn:
-                return "symbol"
-            elif "zapf" in fn:
-                return "zapf"
-            else:
-                base = "helv"
-            
-        if base == "helv":
-            if is_bold and is_italic:
-                return "hebi"
-            elif is_bold:
-                return "hebo"
-            elif is_italic:
-                return "heit"
-            return "helv"
-        elif base in ["times", "tiro"]:
-            if is_bold and is_italic:
-                return "tibi"
-            elif is_bold:
-                return "tibo"
-            elif is_italic:
-                return "tiit"
-            return "tiro"
-        elif base in ["couri", "cour"]:
-            if is_bold and is_italic:
-                return "cobi"
-            elif is_bold:
-                return "cobo"
-            elif is_italic:
-                return "coit"
-            return "cour"
-        return "helv"
+        return _normalize_font_name_impl(font_name, is_bold=is_bold, is_italic=is_italic)
 
     @staticmethod
     def edit_text(
@@ -655,9 +527,13 @@ class PDFEngine:
                 bbox = edit.get("bbox")  # [x0, y0, x1, y1]
                 new_bbox = edit.get("new_bbox")  # optional relocated [x0, y0, x1, y1]
                 font_size = edit.get("font_size")
-                is_bold = edit.get("is_bold", False)
-                is_italic = edit.get("is_italic", False)
-                font_name = PDFEngine._normalize_font_name(edit.get("font_name", "helv"), is_bold=is_bold, is_italic=is_italic)
+                is_bold = bool(edit.get("is_bold", False))
+                is_italic = bool(edit.get("is_italic", False))
+                raw_font_req = edit.get("font_name", "helv")
+                letter_spacing = float(edit.get("letter_spacing") or 0.0)
+                line_height_ratio = float(edit.get("line_height_ratio") or 1.35)
+                if not (0.8 <= line_height_ratio <= 3.0):
+                    line_height_ratio = 1.35
                 text_color = edit.get("text_color", [0, 0, 0])  # RGB 0..1 or 0..255
                 bg_color = edit.get("bg_color", None)          # None by default so no opaque box is drawn
                 align = edit.get("align", 0)
@@ -763,6 +639,7 @@ class PDFEngine:
                         page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE)
 
                     # 2. Insert replacement text with zero adjacent loss and pixel-perfect baseline
+                    font_name, fontfile = _resolve_page_font(page, raw_font_req, is_bold=is_bold, is_italic=is_italic)
                     for redact_rect, target_rect, sz in replacements:
                         if not new_text:
                             continue  # Pure redaction / deletion
@@ -771,20 +648,25 @@ class PDFEngine:
                         is_multiline_mode = len(lines_list) > 1 or (lines_data and len(lines_data) > 1) or (target_rect.height > sz * 1.6 and len(new_text) > 35)
 
                         if is_multiline_mode:
-                            req_h = max(target_rect.height, sz * 1.35 * len(lines_list) + 6)
+                            req_h = max(target_rect.height, sz * line_height_ratio * len(lines_list) + 6)
                             req_w = max(target_rect.width + 15, target_rect.width * 1.05 + 5)
                             render_rect = fitz.Rect(target_rect.x0, target_rect.y0, target_rect.x0 + req_w, target_rect.y0 + req_h)
-                            rc = page.insert_textbox(
-                                render_rect,
-                                new_text,
-                                fontsize=sz,
-                                fontname=font_name,
-                                color=text_color,
-                                align=align
-                            )
-                            if rc < 0:
-                                render_rect = fitz.Rect(render_rect.x0, render_rect.y0, render_rect.x1, render_rect.y1 + abs(rc) + 12)
-                                page.insert_textbox(
+                            if fontfile or abs(line_height_ratio - 1.35) > 0.05:
+                                # Draw line-by-line when custom embedded TTF or explicit line_height_ratio is used
+                                y_cursor = target_rect.y0 + sz * 0.85
+                                line_step = sz * line_height_ratio
+                                for line_txt in lines_list:
+                                    tw = _measure_text_width(line_txt, font_name, sz, fontfile)
+                                    if align == 1:
+                                        lx = target_rect.x0 + max(0.0, (req_w - tw) / 2.0)
+                                    elif align == 2:
+                                        lx = max(target_rect.x0, target_rect.x0 + req_w - tw)
+                                    else:
+                                        lx = target_rect.x0
+                                    page.insert_text(fitz.Point(lx, y_cursor), line_txt, fontsize=sz, fontname=font_name, color=text_color)
+                                    y_cursor += line_step
+                            else:
+                                rc = page.insert_textbox(
                                     render_rect,
                                     new_text,
                                     fontsize=sz,
@@ -792,6 +674,16 @@ class PDFEngine:
                                     color=text_color,
                                     align=align
                                 )
+                                if rc < 0:
+                                    render_rect = fitz.Rect(render_rect.x0, render_rect.y0, render_rect.x1, render_rect.y1 + abs(rc) + 12)
+                                    page.insert_textbox(
+                                        render_rect,
+                                        new_text,
+                                        fontsize=sz,
+                                        fontname=font_name,
+                                        color=text_color,
+                                        align=align
+                                    )
                         else:
                             line = lines_list[0]
                             orig_origin = None
@@ -804,18 +696,11 @@ class PDFEngine:
                                             break
 
                             dy = (target_rect.y0 - redact_rect.y0) if (target_rect != redact_rect) else 0.0
+                            text_w = _measure_text_width(line, font_name, sz, fontfile) + max(0, len(line) - 1) * letter_spacing
 
                             if align == 1:  # Center
-                                try:
-                                    text_w = fitz.get_text_length(line, fontname=font_name, fontsize=sz)
-                                except Exception:
-                                    text_w = len(line) * sz * 0.55
                                 line_x = target_rect.x0 + max(0.0, (target_rect.width - text_w) / 2.0)
                             elif align == 2:  # Right
-                                try:
-                                    text_w = fitz.get_text_length(line, fontname=font_name, fontsize=sz)
-                                except Exception:
-                                    text_w = len(line) * sz * 0.55
                                 line_x = max(target_rect.x0, target_rect.x1 - text_w)
                             else:  # Left
                                 if orig_origin and (target_rect == redact_rect):
@@ -828,14 +713,20 @@ class PDFEngine:
                             else:
                                 baseline_y = target_rect.y0 + sz * 0.82
 
-                            point = fitz.Point(line_x, baseline_y)
-                            page.insert_text(
-                                point,
-                                line,
-                                fontsize=sz,
-                                fontname=font_name,
-                                color=text_color
-                            )
+                            if abs(letter_spacing) > 0.05 and len(line) > 1:
+                                x_cur = line_x
+                                for ch in line:
+                                    page.insert_text(fitz.Point(x_cur, baseline_y), ch, fontsize=sz, fontname=font_name, color=text_color)
+                                    x_cur += _measure_text_width(ch, font_name, sz, fontfile) + letter_spacing
+                            else:
+                                point = fitz.Point(line_x, baseline_y)
+                                page.insert_text(
+                                    point,
+                                    line,
+                                    fontsize=sz,
+                                    fontname=font_name,
+                                    color=text_color
+                                )
 
             output = io.BytesIO()
             doc.save(output, garbage=3, deflate=True)
@@ -1481,7 +1372,15 @@ class PDFEngine:
                 x = float(ann.get("x", 50))
                 y = float(ann.get("y", 50))
                 font_size = float(ann.get("font_size", 12.0))
-                font_name = PDFEngine._normalize_font_name(ann.get("font_name", "helv"))
+                is_bold = bool(ann.get("is_bold", False))
+                is_italic = bool(ann.get("is_italic", False))
+                raw_font_req = ann.get("font_name", "helv")
+                font_name, fontfile = _resolve_page_font(page, raw_font_req, is_bold=is_bold, is_italic=is_italic)
+                letter_spacing = float(ann.get("letter_spacing") or 0.0)
+                line_height_ratio = float(ann.get("line_height_ratio") or 1.35)
+                if not (0.8 <= line_height_ratio <= 3.0):
+                    line_height_ratio = 1.35
+                align = int(ann.get("align", 0) or 0)
                 color = ann.get("color", [0, 0, 0])
                 if any(c > 1.0 for c in color):
                     color = [c / 255.0 for c in color]
@@ -1498,20 +1397,41 @@ class PDFEngine:
                         if any(c > 1.0 for c in bg_color):
                             bg_color = [c / 255.0 for c in bg_color]
                         page.draw_rect(rect, color=bg_color, fill=bg_color)
-                    
+
                     if html_content:
                         # Rich text insertion
                         text_rect = fitz.Rect(rect.x0, rect.y0, rect.x1, max(rect.y1, page.rect.height - 30))
                         page.insert_htmlbox(text_rect, html_content)
+                    elif fontfile or abs(letter_spacing) > 0.05 or abs(line_height_ratio - 1.35) > 0.05:
+                        lines_list = text.splitlines() or [text]
+                        box_w = max(rect.width, 60.0)
+                        y_cursor = rect.y0 + font_size * 0.85
+                        line_step = font_size * line_height_ratio
+                        for line_txt in lines_list:
+                            tw = _measure_text_width(line_txt, font_name, font_size, fontfile) + max(0, len(line_txt) - 1) * letter_spacing
+                            if align == 1:
+                                lx = rect.x0 + max(0.0, (box_w - tw) / 2.0)
+                            elif align == 2:
+                                lx = max(rect.x0, rect.x0 + box_w - tw)
+                            else:
+                                lx = rect.x0
+                            if abs(letter_spacing) > 0.05 and len(line_txt) > 1:
+                                x_cur = lx
+                                for ch in line_txt:
+                                    page.insert_text(fitz.Point(x_cur, y_cursor), ch, fontsize=font_size, fontname=font_name, color=color)
+                                    x_cur += _measure_text_width(ch, font_name, font_size, fontfile) + letter_spacing
+                            else:
+                                page.insert_text(fitz.Point(lx, y_cursor), line_txt, fontsize=font_size, fontname=font_name, color=color)
+                            y_cursor += line_step
                     else:
                         # Cohesive text box insertion with guaranteed zero truncation
                         lines_list = text.splitlines() or [text]
-                        req_h = max(rect.height, font_size * 1.35 * len(lines_list) + 6)
+                        req_h = max(rect.height, font_size * line_height_ratio * len(lines_list) + 6)
                         render_rect = fitz.Rect(rect.x0, rect.y0, max(rect.x1, rect.x0 + 60), max(rect.y1, rect.y0 + req_h))
-                        rc = page.insert_textbox(render_rect, text, fontsize=font_size, fontname=font_name, color=color)
+                        rc = page.insert_textbox(render_rect, text, fontsize=font_size, fontname=font_name, color=color, align=align)
                         if rc < 0:
                             render_rect = fitz.Rect(render_rect.x0, render_rect.y0, render_rect.x1, render_rect.y1 + abs(rc) + 12)
-                            page.insert_textbox(render_rect, text, fontsize=font_size, fontname=font_name, color=color)
+                            page.insert_textbox(render_rect, text, fontsize=font_size, fontname=font_name, color=color, align=align)
                 else:
                     # Point text insertion
                     point = fitz.Point(x, y)
@@ -1522,35 +1442,6 @@ class PDFEngine:
             return output.getvalue()
         finally:
             doc.close()
-
-    @staticmethod
-    def move_text_block(
-        pdf_bytes: bytes,
-        page_num: int,
-        old_bbox: List[float],
-        new_bbox: List[float],
-        text: str,
-        font_size: Optional[float] = None,
-        font_name: str = "helv",
-        color: Optional[List[float]] = None,
-        bg_color: Optional[List[float]] = None
-    ) -> bytes:
-        """
-        Move a text block on the PDF cleanly removing old characters and inserting at new location.
-        """
-        return PDFEngine.edit_text(
-            pdf_bytes=pdf_bytes,
-            edits=[{
-                "page": page_num,
-                "bbox": old_bbox,
-                "new_bbox": new_bbox,
-                "new_text": text,
-                "font_size": font_size,
-                "font_name": font_name,
-                "text_color": color,
-                "bg_color": bg_color
-            }]
-        )
 
     @staticmethod
     def inspect_pdf(pdf_bytes: bytes, max_thumb_size: int = 240) -> Dict[str, Any]:
@@ -4501,40 +4392,17 @@ class PDFEngine:
 
     @staticmethod
     def convert_docx_to_pdf(docx_bytes: bytes) -> bytes:
-        """Convert Word (.docx) document into a high-quality PDF using ReportLab with soffice fallback."""
-        import subprocess, tempfile
+        """Convert Word (.docx) document into a high-quality PDF using LibreOffice when available, or ReportLab."""
+        from xml.sax.saxutils import escape as xml_escape
         from docx import Document
         from reportlab.lib.pagesizes import letter
         from reportlab.lib.styles import getSampleStyleSheet
         from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table as RLTable, TableStyle
         from reportlab.lib import colors
 
-        soffice_path = shutil.which("soffice") or shutil.which("libreoffice")
-        if soffice_path:
-            with tempfile.NamedTemporaryFile(suffix=".docx", delete=False) as tmp_in:
-                tmp_in.write(docx_bytes)
-                tmp_docx = tmp_in.name
-            out_dir = os.path.dirname(tmp_docx)
-            try:
-                proc = subprocess.run(
-                    [soffice_path, "--headless", "--convert-to", "pdf", "--outdir", out_dir, tmp_docx],
-                    capture_output=True, timeout=60
-                )
-                if proc.returncode == 0:
-                    pdf_path = tmp_docx.rsplit(".", 1)[0] + ".pdf"
-                    if os.path.exists(pdf_path):
-                        with open(pdf_path, "rb") as f:
-                            data = f.read()
-                        os.unlink(pdf_path)
-                        return data
-            except Exception:
-                pass
-            finally:
-                if os.path.exists(tmp_docx):
-                    try:
-                        os.unlink(tmp_docx)
-                    except Exception:
-                        pass
+        lo_pdf = try_libreoffice_to_pdf(docx_bytes, ".docx")
+        if lo_pdf is not None:
+            return lo_pdf
 
         doc = Document(io.BytesIO(docx_bytes))
         out_buf = io.BytesIO()
@@ -4552,15 +4420,16 @@ class PDFEngine:
             if not text:
                 story.append(Spacer(1, 8))
                 continue
+            safe_text = xml_escape(text)
             style_name = p.style.name.lower() if p.style else ""
             if "heading 1" in style_name:
-                story.append(Paragraph(text, h1))
+                story.append(Paragraph(safe_text, h1))
             elif "heading 2" in style_name:
-                story.append(Paragraph(text, h2))
+                story.append(Paragraph(safe_text, h2))
             elif "heading 3" in style_name:
-                story.append(Paragraph(text, h3))
+                story.append(Paragraph(safe_text, h3))
             else:
-                story.append(Paragraph(text, normal))
+                story.append(Paragraph(safe_text, normal))
             story.append(Spacer(1, 6))
 
         for table in doc.tables:
@@ -4591,12 +4460,17 @@ class PDFEngine:
 
     @staticmethod
     def convert_excel_to_pdf(excel_bytes: bytes) -> bytes:
-        """Convert Excel (.xlsx/.xls) workbook into a multi-page formatted PDF."""
+        """Convert Excel (.xlsx/.xls) workbook into a multi-page formatted PDF (LibreOffice or ReportLab)."""
+        from xml.sax.saxutils import escape as xml_escape
         import openpyxl
         from reportlab.lib.pagesizes import letter, landscape
         from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
         from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table as RLTable, TableStyle, PageBreak
         from reportlab.lib import colors
+
+        lo_pdf = try_libreoffice_to_pdf(excel_bytes, ".xlsx")
+        if lo_pdf is not None:
+            return lo_pdf
 
         wb = openpyxl.load_workbook(io.BytesIO(excel_bytes), data_only=True)
         out_buf = io.BytesIO()
@@ -4631,13 +4505,13 @@ class PDFEngine:
                 story.append(PageBreak())
             is_first_sheet = False
 
-            story.append(Paragraph(f"Worksheet: {sheetname}", title_style))
+            story.append(Paragraph(f"Worksheet: {xml_escape(str(sheetname))}", title_style))
             story.append(Spacer(1, 6))
 
             table_data = []
             for r in rows:
                 if any(v is not None and str(v).strip() != "" for v in r):
-                    str_row = [Paragraph(str(v) if v is not None else "", cell_style) for v in r]
+                    str_row = [Paragraph(xml_escape(str(v)) if v is not None else "", cell_style) for v in r]
                     table_data.append(str_row)
 
             if table_data:
@@ -4665,40 +4539,17 @@ class PDFEngine:
 
     @staticmethod
     def convert_pptx_to_pdf(pptx_bytes: bytes) -> bytes:
-        """Convert PowerPoint presentation (.pptx) into a landscape PDF."""
-        import subprocess, tempfile
+        """Convert PowerPoint presentation (.pptx) into a landscape PDF (LibreOffice or ReportLab)."""
+        from xml.sax.saxutils import escape as xml_escape
         from pptx import Presentation
         from reportlab.lib.pagesizes import letter, landscape
         from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
         from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, PageBreak
         from reportlab.lib import colors
 
-        soffice_path = shutil.which("soffice") or shutil.which("libreoffice")
-        if soffice_path:
-            with tempfile.NamedTemporaryFile(suffix=".pptx", delete=False) as tmp_in:
-                tmp_in.write(pptx_bytes)
-                tmp_pptx = tmp_in.name
-            out_dir = os.path.dirname(tmp_pptx)
-            try:
-                proc = subprocess.run(
-                    [soffice_path, "--headless", "--convert-to", "pdf", "--outdir", out_dir, tmp_pptx],
-                    capture_output=True, timeout=60
-                )
-                if proc.returncode == 0:
-                    pdf_path = tmp_pptx.rsplit(".", 1)[0] + ".pdf"
-                    if os.path.exists(pdf_path):
-                        with open(pdf_path, "rb") as f:
-                            data = f.read()
-                        os.unlink(pdf_path)
-                        return data
-            except Exception:
-                pass
-            finally:
-                if os.path.exists(tmp_pptx):
-                    try:
-                        os.unlink(tmp_pptx)
-                    except Exception:
-                        pass
+        lo_pdf = try_libreoffice_to_pdf(pptx_bytes, ".pptx")
+        if lo_pdf is not None:
+            return lo_pdf
 
         prs = Presentation(io.BytesIO(pptx_bytes))
         out_buf = io.BytesIO()
@@ -4741,9 +4592,9 @@ class PDFEngine:
                             slide_texts.append(txt)
 
             if slide_texts:
-                story.append(Paragraph(slide_texts[0], title_style))
+                story.append(Paragraph(xml_escape(slide_texts[0]), title_style))
                 for line in slide_texts[1:]:
-                    story.append(Paragraph(f"&bull; {line}", body_style))
+                    story.append(Paragraph(f"&bull; {xml_escape(line)}", body_style))
             else:
                 story.append(Paragraph("(Slide content)", body_style))
 

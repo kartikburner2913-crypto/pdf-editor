@@ -61,19 +61,21 @@ A high-performance, 100% private, enterprise-grade PDF Editor built with **Pytho
 
 ### 2. Launching the App
 
-#### On Windows:
-Double-click:
-```bash
-run.bat
-```
-
 #### Via Command Line:
 ```bash
 python run.py
 ```
+(Or directly with Uvicorn: `uvicorn app.main:app --host 0.0.0.0 --port 8000`)
 
-The launcher will automatically open your default browser to:
+Then open your browser to:
 👉 **http://localhost:8000**
+
+#### Optional Environment Variables:
+- `PORT`: Listening port (defaults to `8000`).
+- `SESSION_DATA_DIR`: Override session persistence directory (useful when mounting a persistent disk on Render/Docker).
+- `MAX_CACHE_BYTES`: Maximum in-memory session PDF cache budget in bytes (defaults to `52428800`, 50 MB).
+- `MAX_HEAVY_CONCURRENCY`: Bounded concurrency semaphore for heavy conversions/compressions (defaults to `4`).
+- `RATE_LIMIT_PER_MIN`: Per-IP sliding-window limit per minute for heavy endpoints (defaults to `60`).
 
 ---
 
@@ -84,7 +86,13 @@ pdf_editor/
 ├── app/
 │   ├── __init__.py
 │   ├── main.py              # FastAPI REST API endpoints & static routing
-│   └── pdf_engine.py        # High-performance PyMuPDF manipulation engine
+│   ├── guards.py            # Upload bounds, heavy concurrency semaphore & rate limiting
+│   ├── session_store.py     # Thread-safe LRU RAM cache + disk-backed revision store
+│   ├── pdf_engine.py        # High-performance PyMuPDF manipulation engine
+│   └── engine/
+│       ├── __init__.py
+│       ├── fonts.py         # System TTF discovery, embedding & Base14 typography fallback
+│       └── office_convert.py# LibreOffice (soffice) headless converter helper
 ├── static/
 │   ├── css/
 │   │   └── style.css        # Clean, modern, responsive UI styling
@@ -92,9 +100,10 @@ pdf_editor/
 │       └── app.js           # Client-side state, canvas overlay, and API bridge
 ├── templates/
 │   └── index.html           # Single-page interactive PDF studio
+├── tests/                   # Automated pytest verification suite
 ├── requirements.txt         # Package dependencies
-├── run.py                   # Automated Python launcher with auto-browser launch
-├── run.bat                  # Double-click Windows batch runner
+├── run.py                   # Automated Python/Uvicorn launcher
+├── render.yaml              # Render deployment specification
 └── README.md                # Documentation and architecture guide
 ```
 

@@ -6,16 +6,11 @@ High-performance, secure, and private PDF processing.
 
 import os
 import io
-import re
-import json
 import time
 import uuid
-import shutil
-import threading
 import urllib.parse
-from collections import OrderedDict
 from typing import List, Dict, Any, Optional, Union
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query
+from fastapi import Depends, FastAPI, UploadFile, File, Form, HTTPException, Query
 from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse, FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
@@ -23,8 +18,45 @@ from starlette.requests import Request
 from pydantic import BaseModel
 
 from app.pdf_engine import PDFEngine
+from app.session_store import (
+    BASE_DIR,
+    DATA_DIR,
+    DOC_STORE,
+    MAX_CACHE_BYTES,
+    MAX_STORE_ITEMS,
+    MAX_TOTAL_UPLOAD_SIZE,
+    MAX_UPLOAD_SIZE,
+    SESSION_TTL_SECONDS,
+    STATIC_DIR,
+    STORE_LOCK,
+    TEMPLATES_DIR,
+    _BYTE_CACHE,
+    create_doc_session,
+    delete_doc_session,
+    get_doc,
+    get_doc_bytes,
+    get_doc_lock,
+    load_doc_meta,
+    prune_store,
+    sanitize_filename,
+    save_and_bundle,
+    save_doc_bytes,
+    save_doc_meta,
+    save_new_version,
+    switch_doc_version,
+    validate_doc_id,
+    validate_pdf_binary,
+    validate_upload_bytes,
+)
+from app.guards import enforce_heavy_rate_limit, heavy_task_guard, read_uploads_with_limit
 
 from fastapi.middleware.gzip import GZipMiddleware
+
+
+def _guarded_sync(fn, *args, **kwargs):
+    """Run a heavy synchronous operation under the concurrency semaphore."""
+    with heavy_task_guard():
+        return fn(*args, **kwargs)
 
 app = FastAPI(
     title="PDF Studio & Editor",
@@ -55,40 +87,6 @@ async def add_security_headers(request: Request, call_next):
     )
     return response
 
-# Security Constants & Validators
-MAX_UPLOAD_SIZE = 100 * 1024 * 1024  # 100 MB max payload ceiling
-DOC_ID_REGEX = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
-
-def validate_doc_id(doc_id: str) -> str:
-    """Validate document ID against strict alphanumeric regex to prevent path traversal."""
-    if not doc_id or not DOC_ID_REGEX.match(doc_id) or ".." in doc_id:
-        raise HTTPException(status_code=400, detail="Invalid or unsafe document ID format.")
-    return doc_id
-
-def sanitize_filename(filename: str) -> str:
-    """Strip path separators, control characters, and newlines to prevent response splitting."""
-    if not filename:
-        return "document.pdf"
-    clean = re.sub(r'[\r\n\x00-\x1f\\/:"*?<>|]+', '_', os.path.basename(filename)).strip()
-    return clean if clean else "document.pdf"
-
-def validate_pdf_binary(contents: bytes) -> None:
-    """Validate binary size and standard PDF magic-bytes header."""
-    if len(contents) == 0:
-        raise HTTPException(status_code=400, detail="The uploaded PDF file is empty.")
-    if len(contents) > MAX_UPLOAD_SIZE:
-        raise HTTPException(status_code=413, detail=f"File exceeds maximum allowed size of {MAX_UPLOAD_SIZE // (1024 * 1024)}MB.")
-    # Check for %PDF magic header in initial byte range
-    if not (contents[:5].startswith(b"%PDF") or b"%PDF-" in contents[:1024]):
-        raise HTTPException(status_code=400, detail="Invalid file: Missing standard %PDF- binary header.")
-
-# Resolve paths
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-STATIC_DIR = os.path.join(BASE_DIR, "static")
-TEMPLATES_DIR = os.path.join(BASE_DIR, "templates")
-DATA_DIR = os.path.join(BASE_DIR, "data", "sessions")
-
-os.makedirs(DATA_DIR, exist_ok=True)
 
 class CachedStaticFiles(StaticFiles):
     def file_response(self, *args, **kwargs):
@@ -96,416 +94,9 @@ class CachedStaticFiles(StaticFiles):
         response.headers["Cache-Control"] = "public, max-age=86400, stale-while-revalidate=604800"
         return response
 
+
 if os.path.exists(STATIC_DIR):
     app.mount("/static", CachedStaticFiles(directory=STATIC_DIR), name="static")
-
-# Session store: doc_id -> { "filename": str, "current_version": int, "max_version": int, "updated_at": float }
-DOC_STORE: Dict[str, Dict[str, Any]] = {}
-MAX_STORE_ITEMS = int(os.environ.get("MAX_STORE_ITEMS", "50"))
-SESSION_TTL_SECONDS = int(os.environ.get("SESSION_TTL_SECONDS", "7200"))  # 2 hours idle TTL
-MAX_CACHE_BYTES = int(os.environ.get("MAX_CACHE_BYTES", str(96 * 1024 * 1024)))  # 96 MB RAM byte cache budget
-
-STORE_LOCK = threading.RLock()
-_DOC_LOCKS: Dict[str, threading.RLock] = {}
-_BYTE_CACHE: "OrderedDict[str, bytes]" = OrderedDict()
-_CACHE_BYTES_TOTAL = 0
-
-
-def get_doc_lock(doc_id: str) -> threading.RLock:
-    """Return a per-document reentrant lock so different sessions never block each other."""
-    with STORE_LOCK:
-        lock = _DOC_LOCKS.get(doc_id)
-        if lock is None:
-            lock = threading.RLock()
-            _DOC_LOCKS[doc_id] = lock
-        return lock
-
-
-def _evict_cache_if_needed(keep_doc_id: Optional[str] = None) -> None:
-    """Evict least-recently-used PDF bytes from RAM while keeping disk sessions intact."""
-    global _CACHE_BYTES_TOTAL
-    with STORE_LOCK:
-        if _CACHE_BYTES_TOTAL <= MAX_CACHE_BYTES:
-            return
-        candidates = [k for k in _BYTE_CACHE.keys() if k != keep_doc_id]
-        for old_id in candidates:
-            if _CACHE_BYTES_TOTAL <= MAX_CACHE_BYTES:
-                break
-            removed = _BYTE_CACHE.pop(old_id, None)
-            if removed is not None:
-                _CACHE_BYTES_TOTAL = max(0, _CACHE_BYTES_TOTAL - len(removed))
-            old_doc = DOC_STORE.get(old_id)
-            if old_doc is not None:
-                old_doc.pop("current_bytes", None)
-
-
-def _cache_put_bytes(doc_id: str, pdf_bytes: bytes) -> None:
-    """Store current PDF bytes in the bounded LRU cache."""
-    global _CACHE_BYTES_TOTAL
-    with STORE_LOCK:
-        prev = _BYTE_CACHE.pop(doc_id, None)
-        if prev is not None:
-            _CACHE_BYTES_TOTAL = max(0, _CACHE_BYTES_TOTAL - len(prev))
-        _BYTE_CACHE[doc_id] = pdf_bytes
-        _CACHE_BYTES_TOTAL += len(pdf_bytes)
-        _evict_cache_if_needed(keep_doc_id=doc_id)
-        doc = DOC_STORE.get(doc_id)
-        if doc is not None:
-            doc["current_bytes"] = pdf_bytes
-
-
-def _cache_get_bytes(doc_id: str) -> Optional[bytes]:
-    """Retrieve cached PDF bytes and mark session as most-recently-used."""
-    with STORE_LOCK:
-        data = _BYTE_CACHE.get(doc_id)
-        if data is not None:
-            _BYTE_CACHE.move_to_end(doc_id)
-        return data
-
-
-def _cache_drop_bytes(doc_id: str) -> None:
-    """Remove a session's PDF bytes from the RAM cache."""
-    global _CACHE_BYTES_TOTAL
-    with STORE_LOCK:
-        removed = _BYTE_CACHE.pop(doc_id, None)
-        if removed is not None:
-            _CACHE_BYTES_TOTAL = max(0, _CACHE_BYTES_TOTAL - len(removed))
-        doc = DOC_STORE.get(doc_id)
-        if doc is not None:
-            doc.pop("current_bytes", None)
-
-
-def _atomic_write_bytes(path: str, content: bytes) -> None:
-    """Write bytes atomically via temp file + os.replace to prevent partial reads."""
-    tmp_path = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
-    with open(tmp_path, "wb") as f:
-        f.write(content)
-    os.replace(tmp_path, path)
-
-
-def _meta_path(doc_id: str) -> str:
-    return os.path.join(DATA_DIR, doc_id, "meta.json")
-
-
-def save_doc_meta(doc_id: str, doc: Dict[str, Any]) -> None:
-    """Persist session metadata to disk so workers/restarts can recover active sessions."""
-    doc_dir = os.path.join(DATA_DIR, doc_id)
-    os.makedirs(doc_dir, exist_ok=True)
-    meta_path = _meta_path(doc_id)
-    payload = {
-        "filename": doc.get("filename", "document.pdf"),
-        "current_version": int(doc.get("current_version", 0)),
-        "max_version": int(doc.get("max_version", 0)),
-        "updated_at": float(doc.get("updated_at", time.time())),
-        "last_zoom": doc.get("last_zoom"),
-        "history": doc.get("history", []),
-    }
-    _atomic_write_bytes(meta_path, json.dumps(payload).encode("utf-8"))
-    try:
-        doc["_meta_mtime"] = os.path.getmtime(meta_path)
-    except OSError:
-        pass
-
-
-def load_doc_meta(doc_id: str) -> Optional[Dict[str, Any]]:
-    """Load and validate persisted session metadata from disk if available."""
-    meta_path = _meta_path(doc_id)
-    if not os.path.exists(meta_path):
-        return None
-    try:
-        with open(meta_path, "r", encoding="utf-8") as f:
-            payload = json.load(f)
-        updated_at = float(payload.get("updated_at", 0))
-        if (time.time() - updated_at) > SESSION_TTL_SECONDS:
-            return None
-        current_v = int(payload.get("current_version", 0))
-        v_path = os.path.join(DATA_DIR, doc_id, f"v{current_v}.pdf")
-        if not os.path.exists(v_path):
-            return None
-        payload["_meta_mtime"] = os.path.getmtime(meta_path)
-        return payload
-    except Exception:
-        return None
-
-
-def create_doc_session(
-    doc_id: str,
-    filename: str,
-    pdf_bytes: bytes,
-    history: Optional[List[Dict[str, Any]]] = None
-) -> Dict[str, Any]:
-    """Initialize a new isolated document session on disk and in the bounded cache."""
-    prune_store()
-    now = time.time()
-    entry: Dict[str, Any] = {
-        "filename": filename,
-        "current_version": 0,
-        "max_version": 0,
-        "updated_at": now,
-    }
-    if history is not None:
-        entry["history"] = history
-
-    with get_doc_lock(doc_id):
-        os.makedirs(os.path.join(DATA_DIR, doc_id), exist_ok=True)
-        save_doc_bytes(doc_id, 0, pdf_bytes)
-        save_doc_meta(doc_id, entry)
-        with STORE_LOCK:
-            DOC_STORE[doc_id] = entry
-            _cache_put_bytes(doc_id, pdf_bytes)
-    return entry
-
-
-def _background_cleanup_daemon():
-    """Periodic non-blocking background cleaner purging expired sessions from RAM and disk."""
-    while True:
-        try:
-            time.sleep(600)  # run every 10 minutes
-            prune_store()
-        except Exception:
-            pass
-
-_cleaner_thread = threading.Thread(target=_background_cleanup_daemon, daemon=True)
-_cleaner_thread.start()
-
-
-def get_doc_bytes(doc_id: str, version: int = None) -> bytes:
-    validate_doc_id(doc_id)
-    with STORE_LOCK:
-        doc = DOC_STORE.get(doc_id)
-        if not doc:
-            doc = load_doc_meta(doc_id)
-            if doc is not None:
-                DOC_STORE[doc_id] = doc
-        if not doc:
-            raise HTTPException(status_code=404, detail="Document not found")
-        current_v = doc["current_version"]
-        v = current_v if version is None else version
-        if v == current_v:
-            cached = _cache_get_bytes(doc_id) or doc.get("current_bytes")
-            if cached:
-                return cached
-    v_path = os.path.join(DATA_DIR, doc_id, f"v{v}.pdf")
-    if os.path.exists(v_path):
-        with open(v_path, "rb") as f:
-            return f.read()
-    raise HTTPException(status_code=404, detail=f"Version {v} not found on disk")
-
-
-def save_doc_bytes(doc_id: str, version: int, content: bytes):
-    doc_dir = os.path.join(DATA_DIR, doc_id)
-    os.makedirs(doc_dir, exist_ok=True)
-    v_path = os.path.join(doc_dir, f"v{version}.pdf")
-    _atomic_write_bytes(v_path, content)
-
-
-def _sync_save_and_truncate(doc_id: str, version: int, content: bytes, truncate_from: int, truncate_to: int):
-    for v in range(truncate_from, truncate_to + 1):
-        try:
-            p = os.path.join(DATA_DIR, doc_id, f"v{v}.pdf")
-            if os.path.exists(p):
-                os.remove(p)
-        except Exception:
-            pass
-    save_doc_bytes(doc_id, version, content)
-
-
-def save_new_version(doc_id: str, new_pdf: bytes, sync_disk: bool = True) -> int:
-    with get_doc_lock(doc_id):
-        with STORE_LOCK:
-            doc = DOC_STORE.get(doc_id)
-            if doc is None:
-                doc = load_doc_meta(doc_id)
-                if doc is None:
-                    raise HTTPException(status_code=404, detail="Document not found or expired. Please re-upload.")
-                DOC_STORE[doc_id] = doc
-            next_v = doc["current_version"] + 1
-            max_v = doc.get("max_version", doc["current_version"])
-            doc["current_version"] = next_v
-            doc["max_version"] = next_v
-            doc["updated_at"] = time.time()
-
-        _sync_save_and_truncate(doc_id, next_v, new_pdf, next_v, max_v)
-        save_doc_meta(doc_id, doc)
-        with STORE_LOCK:
-            _cache_put_bytes(doc_id, new_pdf)
-        return next_v
-
-def save_and_bundle(
-    doc_id: str,
-    new_pdf: bytes,
-    page_num: int = 1,
-    zoom: Optional[float] = None,
-    message: str = "Success",
-    extra: Optional[Dict[str, Any]] = None,
-    include_info: bool = True,
-    action_type: Optional[str] = None
-) -> Dict[str, Any]:
-    # Infer action_type if not explicitly provided
-    if not action_type:
-        msg_l = (message or "").lower()
-        if "text" in msg_l:
-            action_type = "text"
-        elif "shape" in msg_l or "draw" in msg_l or "line" in msg_l or "rect" in msg_l:
-            action_type = "shape"
-        elif "image" in msg_l:
-            action_type = "image"
-        elif "rotat" in msg_l:
-            action_type = "rotate"
-        elif "delet" in msg_l or "remov" in msg_l:
-            action_type = "delete"
-        elif "form" in msg_l:
-            action_type = "form"
-        elif "stamp" in msg_l:
-            action_type = "stamp"
-        elif "watermark" in msg_l:
-            action_type = "watermark"
-        elif "crop" in msg_l:
-            action_type = "crop"
-        else:
-            action_type = "edit"
-
-    with get_doc_lock(doc_id):
-        next_v = save_new_version(doc_id, new_pdf)
-        with STORE_LOCK:
-            doc_entry = DOC_STORE.get(doc_id)
-            can_undo = (doc_entry["current_version"] > 0) if doc_entry else True
-            can_redo = (doc_entry["current_version"] < doc_entry["max_version"]) if doc_entry else False
-
-            eff_zoom = 1.5
-            if zoom is not None and zoom > 0:
-                eff_zoom = float(zoom)
-                if doc_entry:
-                    doc_entry["last_zoom"] = eff_zoom
-            elif doc_entry and doc_entry.get("last_zoom"):
-                eff_zoom = float(doc_entry["last_zoom"])
-
-            history_snapshot: List[Dict[str, Any]] = []
-            if doc_entry:
-                hist = doc_entry.setdefault("history", [{
-                    "version": 0,
-                    "action_title": "Original Document Uploaded",
-                    "action_type": "upload",
-                    "page": 1,
-                    "timestamp": doc_entry.get("updated_at", time.time())
-                }])
-                # Truncate any branching redo history
-                doc_entry["history"] = [h for h in hist if h.get("version", 0) < next_v]
-                doc_entry["history"].append({
-                    "version": next_v,
-                    "action_title": message or "Document Modified",
-                    "action_type": action_type,
-                    "page": page_num if page_num and page_num > 0 else 1,
-                    "timestamp": time.time()
-                })
-                history_snapshot = list(doc_entry["history"])
-                save_doc_meta(doc_id, doc_entry)
-
-    res: Dict[str, Any] = {
-        "status": "success",
-        "message": message,
-        "version": next_v,
-        "can_undo": can_undo,
-        "can_redo": can_redo,
-        "history": history_snapshot
-    }
-    if include_info:
-        try:
-            res["info"] = PDFEngine.get_document_info(new_pdf)
-        except Exception:
-            pass
-
-    if page_num and page_num > 0:
-        try:
-            bundle = PDFEngine.get_page_bundle(new_pdf, page_num, zoom=eff_zoom)
-            bundle["version"] = next_v
-            res["page_bundle"] = bundle
-        except Exception:
-            pass
-
-    if extra:
-        res.update(extra)
-    return res
-
-
-def prune_store():
-    """Prune expired sessions from memory and purge their physical directories from disk."""
-    now = time.time()
-    dirs_to_delete: List[str] = []
-
-    with STORE_LOCK:
-        # 1. Clean expired sessions based on TTL
-        expired_keys = [
-            k for k, v in list(DOC_STORE.items())
-            if (now - v.get("updated_at", 0)) > SESSION_TTL_SECONDS
-        ]
-        for k in expired_keys:
-            _cache_drop_bytes(k)
-            DOC_STORE.pop(k, None)
-            _DOC_LOCKS.pop(k, None)
-            dirs_to_delete.append(os.path.join(DATA_DIR, k))
-
-        # 2. Enforce capacity limit
-        if len(DOC_STORE) > MAX_STORE_ITEMS:
-            oldest_keys = sorted(
-                list(DOC_STORE.keys()),
-                key=lambda k: DOC_STORE[k].get("updated_at", 0)
-            )
-            for k in oldest_keys[:max(1, len(DOC_STORE) - MAX_STORE_ITEMS + 5)]:
-                _cache_drop_bytes(k)
-                DOC_STORE.pop(k, None)
-                _DOC_LOCKS.pop(k, None)
-                dirs_to_delete.append(os.path.join(DATA_DIR, k))
-
-        active_keys = set(DOC_STORE.keys())
-
-    for doc_dir in dirs_to_delete:
-        shutil.rmtree(doc_dir, ignore_errors=True)
-
-    # 3. Clean orphaned disk directories older than TTL
-    try:
-        if os.path.exists(DATA_DIR):
-            for entry in os.scandir(DATA_DIR):
-                if entry.is_dir() and entry.name not in active_keys:
-                    stat = entry.stat()
-                    if (now - stat.st_mtime) > SESSION_TTL_SECONDS:
-                        shutil.rmtree(entry.path, ignore_errors=True)
-    except Exception:
-        pass
-
-
-def get_doc(doc_id: str) -> Dict[str, Any]:
-    validate_doc_id(doc_id)
-    with get_doc_lock(doc_id):
-        meta_path = _meta_path(doc_id)
-        disk_mtime = 0.0
-        if os.path.exists(meta_path):
-            try:
-                disk_mtime = os.path.getmtime(meta_path)
-            except OSError:
-                disk_mtime = 0.0
-
-        with STORE_LOCK:
-            doc = DOC_STORE.get(doc_id)
-            if doc is None or (disk_mtime > 0.0 and disk_mtime > doc.get("_meta_mtime", 0.0)):
-                loaded = load_doc_meta(doc_id)
-                if loaded is not None:
-                    DOC_STORE[doc_id] = loaded
-                    doc = loaded
-                    _cache_drop_bytes(doc_id)
-            if not doc:
-                raise HTTPException(status_code=404, detail="Document not found or expired. Please re-upload.")
-            doc["updated_at"] = time.time()
-            pdf_bytes = _cache_get_bytes(doc_id) or doc.get("current_bytes")
-
-        if not pdf_bytes:
-            pdf_bytes = get_doc_bytes(doc_id)
-            with STORE_LOCK:
-                _cache_put_bytes(doc_id, pdf_bytes)
-
-        snapshot = dict(doc)
-        snapshot["current_bytes"] = pdf_bytes
-        return snapshot
 
 
 
@@ -521,6 +112,8 @@ class TextEditItem(BaseModel):
     is_bold: Optional[bool] = False
     is_italic: Optional[bool] = False
     align: Optional[int] = 0
+    letter_spacing: Optional[float] = 0.0
+    line_height_ratio: Optional[float] = 1.35
     text_color: Optional[List[float]] = [0.0, 0.0, 0.0]
     bg_color: Optional[List[float]] = [1.0, 1.0, 1.0]
     lines: Optional[List[Dict[str, Any]]] = None
@@ -543,6 +136,11 @@ class AddTextAnnotationItem(BaseModel):
     html_content: Optional[str] = None
     font_size: float = 12.0
     font_name: str = "helv"
+    is_bold: Optional[bool] = False
+    is_italic: Optional[bool] = False
+    align: Optional[int] = 0
+    letter_spacing: Optional[float] = 0.0
+    line_height_ratio: Optional[float] = 1.35
     color: List[float] = [0.0, 0.0, 0.0]
     bg_color: Optional[List[float]] = None
     width: Optional[float] = None
@@ -923,14 +521,7 @@ async def upload_pdf(file: UploadFile = File(...), password: Optional[str] = For
 def close_document_session(doc_id: str):
     """Immediately and permanently purge document session from RAM and disk."""
     validate_doc_id(doc_id)
-    with get_doc_lock(doc_id):
-        with STORE_LOCK:
-            _cache_drop_bytes(doc_id)
-            DOC_STORE.pop(doc_id, None)
-            _DOC_LOCKS.pop(doc_id, None)
-        doc_dir = os.path.join(DATA_DIR, doc_id)
-        if os.path.exists(doc_dir):
-            shutil.rmtree(doc_dir, ignore_errors=True)
+    delete_doc_session(doc_id)
     return {"status": "success", "message": "Document session purged from server."}
 
 
@@ -1147,9 +738,14 @@ def add_watermark(doc_id: str, req: WatermarkRequest):
             rotation_angle=req.rotation_angle,
             page_numbers=req.page_numbers
         )
-        save_new_version(doc_id, new_pdf)
-        info = PDFEngine.get_document_info(new_pdf)
-        return {"status": "success", "message": "Watermark applied successfully.", "info": info}
+        return save_and_bundle(
+            doc_id,
+            new_pdf,
+            page_num=0,
+            message="Watermark applied successfully.",
+            include_info=True,
+            action_type="watermark",
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error applying watermark: {str(e)}")
 
@@ -1167,9 +763,14 @@ def organize_pages(doc_id: str, req: OrganizeRequest):
             page_order=req.page_order,
             rotations=rotations_int
         )
-        save_new_version(doc_id, new_pdf)
-        info = PDFEngine.get_document_info(new_pdf)
-        return {"status": "success", "message": "Pages organized successfully.", "info": info}
+        return save_and_bundle(
+            doc_id,
+            new_pdf,
+            page_num=0,
+            message="Pages organized successfully.",
+            include_info=True,
+            action_type="rotate",
+        )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -1251,7 +852,7 @@ async def inspect_pdf_file(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail=f"Failed to inspect PDF: {str(e)}")
 
 
-@app.post("/api/merge")
+@app.post("/api/merge", dependencies=[Depends(enforce_heavy_rate_limit)])
 async def merge_pdfs(
     files: List[UploadFile] = File(...),
     rotations: Optional[str] = Form(None),
@@ -1260,14 +861,11 @@ async def merge_pdfs(
     """Merge multiple uploaded PDF files with optional per-document rotation."""
     if len(files) < 2:
         raise HTTPException(status_code=400, detail="Please upload at least 2 PDF files to merge.")
-    
-    pdf_bytes_list = []
+
     for f in files:
         if not (f.filename or "").lower().endswith(".pdf"):
             raise HTTPException(status_code=400, detail=f"File '{f.filename}' is not a PDF.")
-        content = await f.read()
-        validate_pdf_binary(content)
-        pdf_bytes_list.append(content)
+    pdf_bytes_list = await read_uploads_with_limit(files, require_pdf=True)
 
     rotation_list = None
     if rotations:
@@ -1277,13 +875,15 @@ async def merge_pdfs(
             rotation_list = None
 
     try:
-        merged_pdf = await run_in_threadpool(PDFEngine.merge_pdfs, pdf_bytes_list, rotations=rotation_list)
+        merged_pdf = await run_in_threadpool(_guarded_sync, PDFEngine.merge_pdfs, pdf_bytes_list, rotations=rotation_list)
         safe_filename = output_filename if output_filename and output_filename.lower().endswith(".pdf") else "merged_document.pdf"
         return StreamingResponse(
             io.BytesIO(merged_pdf),
             media_type="application/pdf",
             headers={"Content-Disposition": f'attachment; filename="{safe_filename}"'}
         )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error merging PDFs: {str(e)}")
 
@@ -1320,26 +920,39 @@ def extract_images(doc_id: str):
         raise HTTPException(status_code=400, detail=f"Error extracting images: {str(e)}")
 
 
-@app.post("/api/document/{doc_id}/compress")
+@app.post("/api/document/{doc_id}/compress", dependencies=[Depends(enforce_heavy_rate_limit)])
 def compress_pdf(doc_id: str, req: Optional[CompressPDFRequest] = None):
     """Compress and optimize PDF file streams and embedded raster images."""
     doc = get_doc(doc_id)
     if req is None:
         req = CompressPDFRequest()
     try:
-        res = PDFEngine.compress_pdf_advanced(
-            doc["current_bytes"],
-            mode=req.mode,
-            preset=req.preset,
-            image_quality=req.image_quality,
-            max_dpi=req.max_dpi,
-            grayscale=req.grayscale or False,
-            remove_metadata=req.remove_metadata or False
-        )
-        save_new_version(doc_id, res["compressed_bytes"])
-        return {
-            "status": "success",
-            "message": f"Successfully compressed! Reduced from {res['original_size'] // 1024} KB to {res['compressed_size'] // 1024} KB ({res['savings_percent']}% reduction).",
+        with heavy_task_guard():
+            res = PDFEngine.compress_pdf_advanced(
+                doc["current_bytes"],
+                mode=req.mode,
+                preset=req.preset,
+                image_quality=req.image_quality,
+                max_dpi=req.max_dpi,
+                grayscale=req.grayscale or False,
+                remove_metadata=req.remove_metadata or False
+            )
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error compressing PDF: {str(e)}")
+
+    msg = f"Successfully compressed! Reduced from {res['original_size'] // 1024} KB to {res['compressed_size'] // 1024} KB ({res['savings_percent']}% reduction)."
+    return save_and_bundle(
+        doc_id,
+        res["compressed_bytes"],
+        page_num=0,
+        message=msg,
+        include_info=False,
+        action_type="compress",
+        extra={
             "original_size": res["original_size"],
             "new_size": res["compressed_size"],
             "compressed_size": res["compressed_size"],
@@ -1348,12 +961,9 @@ def compress_pdf(doc_id: str, req: Optional[CompressPDFRequest] = None):
             "mode": res["mode"],
             "preset": res["preset"],
             "images_optimized": res["images_optimized"],
-            "page_count": res.get("page_count", 1)
-        }
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error compressing PDF: {str(e)}")
+            "page_count": res.get("page_count", 1),
+        },
+    )
 
 
 def _process_compress_file(
@@ -1403,7 +1013,7 @@ def _process_compress_file(
     }
 
 
-@app.post("/api/compress-file")
+@app.post("/api/compress-file", dependencies=[Depends(enforce_heavy_rate_limit)])
 async def compress_uploaded_file(
     file: UploadFile = File(...),
     mode: str = Form("lossy"),
@@ -1420,6 +1030,7 @@ async def compress_uploaded_file(
 
     contents = await file.read()
     return await run_in_threadpool(
+        _guarded_sync,
         _process_compress_file,
         contents,
         filename,
@@ -1432,7 +1043,7 @@ async def compress_uploaded_file(
     )
 
 
-@app.post("/api/compress-direct-download")
+@app.post("/api/compress-direct-download", dependencies=[Depends(enforce_heavy_rate_limit)])
 async def compress_direct_download(
     file: UploadFile = File(...),
     mode: str = Form("lossy"),
@@ -1452,6 +1063,7 @@ async def compress_direct_download(
 
     try:
         res = await run_in_threadpool(
+            _guarded_sync,
             PDFEngine.compress_pdf_advanced,
             contents,
             mode=mode,
@@ -1461,6 +1073,8 @@ async def compress_direct_download(
             grayscale=bool(grayscale),
             remove_metadata=bool(remove_metadata)
         )
+    except HTTPException:
+        raise
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -1499,8 +1113,14 @@ def protect_pdf(doc_id: str, req: ProtectRequest):
             allow_copy=req.allow_copy,
             allow_edit=req.allow_edit
         )
-        save_new_version(doc_id, protected)
-        return {"status": "success", "message": "Password protection applied successfully."}
+        return save_and_bundle(
+            doc_id,
+            protected,
+            page_num=0,
+            message="Password protection applied successfully.",
+            include_info=False,
+            action_type="security",
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error protecting PDF: {str(e)}")
 
@@ -1514,57 +1134,18 @@ def unlock_pdf(doc_id: str, req: UnlockRequest):
             doc["current_bytes"],
             password=req.password
         )
-        save_new_version(doc_id, unlocked)
-        info = PDFEngine.get_document_info(unlocked)
-        return {
-            "status": "success",
-            "message": "Password protection removed successfully.",
-            "info": info
-        }
+        return save_and_bundle(
+            doc_id,
+            unlocked,
+            page_num=0,
+            message="Password protection removed successfully.",
+            include_info=True,
+            action_type="security",
+        )
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error unlocking PDF: {str(e)}")
-
-
-def _switch_doc_version(
-    doc_id: str,
-    target_version: int,
-    page: Optional[int],
-    zoom: float,
-    message: str
-) -> Dict[str, Any]:
-    """Thread-safe shared helper for undo, redo, jump-to-version, and revert."""
-    with get_doc_lock(doc_id):
-        get_doc(doc_id)
-        current_bytes = get_doc_bytes(doc_id, target_version)
-        with STORE_LOCK:
-            doc_entry = DOC_STORE[doc_id]
-            max_v = doc_entry.get("max_version", doc_entry["current_version"])
-            doc_entry["current_version"] = target_version
-            doc_entry["updated_at"] = time.time()
-            _cache_put_bytes(doc_id, current_bytes)
-            save_doc_meta(doc_id, doc_entry)
-            history_snapshot = list(doc_entry.get("history", []))
-
-    info = PDFEngine.get_document_info(current_bytes)
-    res: Dict[str, Any] = {
-        "status": "success",
-        "message": message,
-        "info": info,
-        "version": target_version,
-        "can_undo": target_version > 0,
-        "can_redo": target_version < max_v,
-        "history": history_snapshot
-    }
-    if page and page > 0:
-        try:
-            bundle = PDFEngine.get_page_bundle(current_bytes, page, zoom=zoom)
-            bundle["version"] = target_version
-            res["page_bundle"] = bundle
-        except Exception:
-            pass
-    return res
 
 
 @app.post("/api/document/{doc_id}/undo")
@@ -1574,7 +1155,7 @@ def undo_last_change(doc_id: str, page: Optional[int] = Query(1), zoom: float = 
         doc = get_doc(doc_id)
         if doc["current_version"] <= 0:
             raise HTTPException(status_code=400, detail="No previous state to undo.")
-        return _switch_doc_version(doc_id, doc["current_version"] - 1, page, zoom, "Undone successfully.")
+        return switch_doc_version(doc_id, doc["current_version"] - 1, page, zoom, "Undone successfully.")
 
 
 @app.post("/api/document/{doc_id}/redo")
@@ -1585,7 +1166,7 @@ def redo_change(doc_id: str, page: Optional[int] = Query(1), zoom: float = Query
         max_v = doc.get("max_version", doc["current_version"])
         if doc["current_version"] >= max_v:
             raise HTTPException(status_code=400, detail="Nothing to redo.")
-        return _switch_doc_version(doc_id, doc["current_version"] + 1, page, zoom, "Redone successfully.")
+        return switch_doc_version(doc_id, doc["current_version"] + 1, page, zoom, "Redone successfully.")
 
 
 @app.get("/api/document/{doc_id}/history")
@@ -1614,7 +1195,7 @@ def jump_to_version(doc_id: str, target_version: int, page: Optional[int] = Quer
         max_v = doc.get("max_version", doc["current_version"])
         if not (0 <= target_version <= max_v):
             raise HTTPException(status_code=400, detail=f"Target version {target_version} out of bounds (0..{max_v}).")
-        return _switch_doc_version(doc_id, target_version, page, zoom, f"Jumped to revision v{target_version}.")
+        return switch_doc_version(doc_id, target_version, page, zoom, f"Jumped to revision v{target_version}.")
 
 
 @app.post("/api/document/{doc_id}/batch-delete")
@@ -1645,7 +1226,7 @@ def revert_to_original(doc_id: str, page: Optional[int] = Query(1), zoom: float 
         doc = get_doc(doc_id)
         if doc["current_version"] == 0:
             raise HTTPException(status_code=400, detail="Already at original state.")
-        return _switch_doc_version(doc_id, 0, page, zoom, "Reverted to original document.")
+        return switch_doc_version(doc_id, 0, page, zoom, "Reverted to original document.")
 
 
 @app.get("/api/document/{doc_id}/search")
@@ -1699,8 +1280,14 @@ def fill_form_fields(doc_id: str, req: FormFillRequest):
     doc = get_doc(doc_id)
     try:
         new_pdf = PDFEngine.fill_form_fields(doc["current_bytes"], req.values)
-        save_new_version(doc_id, new_pdf)
-        return {"status": "success", "message": "Form fields updated successfully."}
+        return save_and_bundle(
+            doc_id,
+            new_pdf,
+            page_num=0,
+            message="Form fields updated successfully.",
+            include_info=False,
+            action_type="form",
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error updating form fields: {str(e)}")
 
@@ -1790,8 +1377,14 @@ def clear_form_fields(doc_id: str):
     doc = get_doc(doc_id)
     try:
         new_pdf = PDFEngine.clear_form_fields(doc["current_bytes"])
-        save_new_version(doc_id, new_pdf)
-        return {"status": "success", "message": "All form fields cleared."}
+        return save_and_bundle(
+            doc_id,
+            new_pdf,
+            page_num=0,
+            message="All form fields cleared.",
+            include_info=False,
+            action_type="form",
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error clearing form fields: {str(e)}")
 
@@ -1813,8 +1406,14 @@ def import_form_json(doc_id: str, req: ImportFormDataRequest):
     doc = get_doc(doc_id)
     try:
         new_pdf = PDFEngine.import_form_data(doc["current_bytes"], req.data)
-        save_new_version(doc_id, new_pdf)
-        return {"status": "success", "message": "Form data imported successfully."}
+        return save_and_bundle(
+            doc_id,
+            new_pdf,
+            page_num=0,
+            message="Form data imported successfully.",
+            include_info=False,
+            action_type="form",
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error importing form data: {str(e)}")
 
@@ -1826,8 +1425,14 @@ def flatten_forms(doc_id: str):
     doc = get_doc(doc_id)
     try:
         new_pdf = PDFEngine.flatten_forms(doc["current_bytes"])
-        save_new_version(doc_id, new_pdf)
-        return {"status": "success", "message": "Document flattened successfully."}
+        return save_and_bundle(
+            doc_id,
+            new_pdf,
+            page_num=0,
+            message="Document flattened successfully.",
+            include_info=False,
+            action_type="form",
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error flattening document: {str(e)}")
 
@@ -1851,8 +1456,14 @@ def set_bookmarks(doc_id: str, req: BookmarksRequest):
     try:
         items = [b.model_dump() for b in req.bookmarks]
         new_pdf = PDFEngine.set_bookmarks(doc["current_bytes"], items)
-        save_new_version(doc_id, new_pdf)
-        return {"status": "success", "message": "Bookmarks updated successfully."}
+        return save_and_bundle(
+            doc_id,
+            new_pdf,
+            page_num=0,
+            message="Bookmarks updated successfully.",
+            include_info=False,
+            action_type="security",
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error saving bookmarks: {str(e)}")
 
@@ -1865,8 +1476,14 @@ def apply_redaction(doc_id: str, req: RedactRequest):
     try:
         items = [r.model_dump() for r in req.redactions]
         new_pdf = PDFEngine.apply_redactions_with_labels(doc["current_bytes"], items)
-        save_new_version(doc_id, new_pdf)
-        return {"status": "success", "message": f"{len(items)} area(s) redacted permanently."}
+        return save_and_bundle(
+            doc_id,
+            new_pdf,
+            page_num=0,
+            message=f"{len(items)} area(s) redacted permanently.",
+            include_info=False,
+            action_type="delete",
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error applying redactions: {str(e)}")
 
@@ -1877,8 +1494,15 @@ def sanitize_pdf(doc_id: str, req: SanitizeRequest):
     doc = get_doc(doc_id)
     try:
         new_pdf, report = PDFEngine.sanitize_document(doc["current_bytes"], req.model_dump())
-        save_new_version(doc_id, new_pdf)
-        return {"status": "success", "message": "Document sanitized successfully.", "report": report}
+        return save_and_bundle(
+            doc_id,
+            new_pdf,
+            page_num=0,
+            message="Document sanitized successfully.",
+            extra={"report": report},
+            include_info=False,
+            action_type="delete",
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error sanitizing document: {str(e)}")
 
@@ -1925,6 +1549,7 @@ async def insert_image(
     """Insert uploaded image or signature stamp onto a page."""
     try:
         img_bytes = await file.read()
+        validate_upload_bytes(img_bytes, label="Image")
         return await run_in_threadpool(
             _insert_image_sync,
             doc_id,
@@ -2048,6 +1673,7 @@ async def replace_image(
     """Replace an existing image xref with a new uploaded image in-place."""
     try:
         new_img_bytes = await file.read()
+        validate_upload_bytes(new_img_bytes, label="Image")
         return await run_in_threadpool(
             _replace_image_sync,
             doc_id,
@@ -2155,8 +1781,14 @@ def update_metadata(doc_id: str, req: MetadataRequest):
     doc = get_doc(doc_id)
     try:
         new_pdf = PDFEngine.update_metadata(doc["current_bytes"], req.model_dump())
-        save_new_version(doc_id, new_pdf)
-        return {"status": "success", "message": "Metadata updated successfully."}
+        return save_and_bundle(
+            doc_id,
+            new_pdf,
+            page_num=0,
+            message="Metadata updated successfully.",
+            include_info=False,
+            action_type="security",
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error updating metadata: {str(e)}")
 
@@ -2184,9 +1816,14 @@ def insert_blank_page(doc_id: str, req: InsertBlankPageRequest):
             width=req.width,
             height=req.height
         )
-        save_new_version(doc_id, new_pdf)
-        info = PDFEngine.get_document_info(new_pdf)
-        return {"status": "success", "message": f"Blank page inserted at page {req.at_page}.", "info": info}
+        return save_and_bundle(
+            doc_id,
+            new_pdf,
+            page_num=0,
+            message=f"Blank page inserted at page {req.at_page}.",
+            include_info=True,
+            action_type="rotate",
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error inserting page: {str(e)}")
 
@@ -2197,9 +1834,14 @@ def duplicate_page(doc_id: str, req: DuplicatePageRequest):
     doc = get_doc(doc_id)
     try:
         new_pdf = PDFEngine.duplicate_page(doc["current_bytes"], page_num=req.page)
-        save_new_version(doc_id, new_pdf)
-        info = PDFEngine.get_document_info(new_pdf)
-        return {"status": "success", "message": f"Page {req.page} duplicated.", "info": info}
+        return save_and_bundle(
+            doc_id,
+            new_pdf,
+            page_num=0,
+            message=f"Page {req.page} duplicated.",
+            include_info=True,
+            action_type="rotate",
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error duplicating page: {str(e)}")
 
@@ -2215,10 +1857,15 @@ def crop_page(doc_id: str, req: CropPageRequest):
             crop_box=req.crop_box,
             apply_all_pages=req.apply_all_pages
         )
-        save_new_version(doc_id, new_pdf)
-        info = PDFEngine.get_document_info(new_pdf)
         target_str = "all pages" if req.apply_all_pages else f"page {req.page}"
-        return {"status": "success", "message": f"Cropped {target_str}.", "info": info}
+        return save_and_bundle(
+            doc_id,
+            new_pdf,
+            page_num=0,
+            message=f"Cropped {target_str}.",
+            include_info=True,
+            action_type="crop",
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error cropping page: {str(e)}")
 
@@ -2244,10 +1891,15 @@ def trim_margins(doc_id: str, req: TrimMarginsRequest):
             page_num=req.page,
             padding_pt=req.padding
         )
-        save_new_version(doc_id, new_pdf)
-        info = PDFEngine.get_document_info(new_pdf)
         scope_str = "entire document" if req.page == 0 else f"page {req.page}"
-        return {"status": "success", "message": f"Margins trimmed for {scope_str}.", "info": info}
+        return save_and_bundle(
+            doc_id,
+            new_pdf,
+            page_num=0,
+            message=f"Margins trimmed for {scope_str}.",
+            include_info=True,
+            action_type="crop",
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error trimming margins: {str(e)}")
 
@@ -2332,9 +1984,14 @@ def auto_redact_pii(doc_id: str, req: AutoRedactPIIRequest):
             label=req.label,
             sanitize_metadata=bool(req.sanitize_metadata)
         )
-        save_new_version(doc_id, new_pdf)
-        info = PDFEngine.get_document_info(new_pdf)
-        return {"status": "success", "message": f"{len(req.items)} sensitive items permanently redacted.", "info": info}
+        return save_and_bundle(
+            doc_id,
+            new_pdf,
+            page_num=0,
+            message=f"{len(req.items)} sensitive items permanently redacted.",
+            include_info=True,
+            action_type="delete",
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error auto-redacting PII: {str(e)}")
 
@@ -2353,15 +2010,20 @@ def add_text_markup(doc_id: str, req: TextMarkupRequest):
             search_text=req.search_text,
             color=req.color
         )
-        save_new_version(doc_id, new_pdf)
-        info = PDFEngine.get_document_info(new_pdf)
-        return {"status": "success", "message": f"{req.type.capitalize()} markup added.", "info": info}
+        return save_and_bundle(
+            doc_id,
+            new_pdf,
+            page_num=req.page,
+            message=f"{req.type.capitalize()} markup added.",
+            include_info=True,
+            action_type="text",
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error adding text markup: {str(e)}")
 
 
 # --- FEATURE 4: DOCUMENT COMPARISON ---
-@app.post("/api/document/{doc_id}/compare")
+@app.post("/api/document/{doc_id}/compare", dependencies=[Depends(enforce_heavy_rate_limit)])
 async def compare_with_uploaded(
     doc_id: str,
     file: UploadFile = File(...),
@@ -2373,7 +2035,9 @@ async def compare_with_uploaded(
     doc = await run_in_threadpool(get_doc, doc_id)
     try:
         doc_b_bytes = await file.read()
+        validate_pdf_binary(doc_b_bytes)
         return await run_in_threadpool(
+            _guarded_sync,
             PDFEngine.compare_documents,
             doc["current_bytes"],
             doc_b_bytes,
@@ -2381,11 +2045,13 @@ async def compare_with_uploaded(
             page_b=page_b,
             zoom=zoom
         )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error comparing documents: {str(e)}")
 
 
-@app.post("/api/compare")
+@app.post("/api/compare", dependencies=[Depends(enforce_heavy_rate_limit)])
 async def compare_two_documents(
     file_a: UploadFile = File(...),
     file_b: UploadFile = File(...),
@@ -2395,9 +2061,9 @@ async def compare_two_documents(
 ):
     """Compare two uploaded PDF files."""
     try:
-        bytes_a = await file_a.read()
-        bytes_b = await file_b.read()
+        bytes_a, bytes_b = await read_uploads_with_limit([file_a, file_b], require_pdf=True)
         return await run_in_threadpool(
+            _guarded_sync,
             PDFEngine.compare_documents,
             bytes_a,
             bytes_b,
@@ -2405,33 +2071,35 @@ async def compare_two_documents(
             page_b=page_b,
             zoom=zoom
         )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error comparing documents: {str(e)}")
 
 
 # --- FEATURE 5: FORMAT CONVERSIONS ---
-@app.post("/api/convert-images-to-pdf")
+@app.post("/api/convert-images-to-pdf", dependencies=[Depends(enforce_heavy_rate_limit)])
 async def convert_images_to_pdf(files: List[UploadFile] = File(...)):
     """Convert uploaded images into a clean single PDF."""
     if not files:
         raise HTTPException(status_code=400, detail="Please upload at least one image.")
     try:
-        images_data = []
-        for f in files:
-            content = await f.read()
-            images_data.append((f.filename, content))
+        payloads = await read_uploads_with_limit(files, require_pdf=False, label="Image")
+        images_data = [(f.filename, content) for f, content in zip(files, payloads)]
 
-        pdf_bytes = await run_in_threadpool(PDFEngine.convert_images_to_pdf, images_data)
+        pdf_bytes = await run_in_threadpool(_guarded_sync, PDFEngine.convert_images_to_pdf, images_data)
         return StreamingResponse(
             io.BytesIO(pdf_bytes),
             media_type="application/pdf",
             headers={"Content-Disposition": 'attachment; filename="converted_images.pdf"'}
         )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error converting images to PDF: {str(e)}")
 
 
-@app.get("/api/document/{doc_id}/convert-to-images")
+@app.get("/api/document/{doc_id}/convert-to-images", dependencies=[Depends(enforce_heavy_rate_limit)])
 def convert_pdf_to_images(
     doc_id: str,
     dpi: int = Query(150, ge=72, le=300),
@@ -2440,28 +2108,32 @@ def convert_pdf_to_images(
     """Convert all pages into high-resolution images bundled in a ZIP."""
     doc = get_doc(doc_id)
     try:
-        zip_bytes = PDFEngine.convert_pdf_to_images_zip(
-            doc["current_bytes"],
-            dpi=dpi,
-            image_format=format
-        )
+        with heavy_task_guard():
+            zip_bytes = PDFEngine.convert_pdf_to_images_zip(
+                doc["current_bytes"],
+                dpi=dpi,
+                image_format=format
+            )
         return StreamingResponse(
             io.BytesIO(zip_bytes),
             media_type="application/zip",
             headers={"Content-Disposition": f'attachment; filename="images_{doc["filename"]}.zip"'}
         )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error converting PDF to images: {str(e)}")
 
 
 # --- COMPREHENSIVE CONVERSION ENDPOINTS (SmallPDF Parity) ---
 
-@app.get("/api/document/{doc_id}/convert-to-word")
+@app.get("/api/document/{doc_id}/convert-to-word", dependencies=[Depends(enforce_heavy_rate_limit)])
 def convert_document_to_word(doc_id: str):
     """Convert open PDF document into formatted Word (.docx) file."""
     doc = get_doc(doc_id)
     try:
-        docx_bytes = PDFEngine.convert_pdf_to_docx(doc["current_bytes"])
+        with heavy_task_guard():
+            docx_bytes = PDFEngine.convert_pdf_to_docx(doc["current_bytes"])
         base_name = os.path.splitext(doc["filename"])[0]
         out_name = sanitize_filename(f"{base_name}.docx")
         encoded_name = urllib.parse.quote(out_name)
@@ -2470,6 +2142,8 @@ def convert_document_to_word(doc_id: str):
             media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             headers={"Content-Disposition": f'attachment; filename="{out_name}"; filename*=UTF-8\'\'{encoded_name}'}
         )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error converting PDF to Word: {str(e)}")
 
@@ -2498,12 +2172,13 @@ async def check_uploaded_conversion_feasibility(file: UploadFile = File(...), ta
         raise HTTPException(status_code=500, detail=f"Feasibility assessment failed: {str(e)}")
 
 
-@app.get("/api/document/{doc_id}/convert-to-excel")
+@app.get("/api/document/{doc_id}/convert-to-excel", dependencies=[Depends(enforce_heavy_rate_limit)])
 def convert_document_to_excel(doc_id: str, mode: str = Query("multi_sheet")):
     """Convert open PDF document into multi-sheet Microsoft Excel (.xlsx) workbook."""
     doc = get_doc(doc_id)
     try:
-        excel_bytes = PDFEngine.convert_pdf_to_excel(doc["current_bytes"], mode=mode)
+        with heavy_task_guard():
+            excel_bytes = PDFEngine.convert_pdf_to_excel(doc["current_bytes"], mode=mode)
         base_name = os.path.splitext(doc["filename"])[0]
         out_name = sanitize_filename(f"{base_name}.xlsx")
         encoded_name = urllib.parse.quote(out_name)
@@ -2512,16 +2187,19 @@ def convert_document_to_excel(doc_id: str, mode: str = Query("multi_sheet")):
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             headers={"Content-Disposition": f'attachment; filename="{out_name}"; filename*=UTF-8\'\'{encoded_name}'}
         )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error converting PDF to Excel: {str(e)}")
 
 
-@app.get("/api/document/{doc_id}/convert-to-pptx")
+@app.get("/api/document/{doc_id}/convert-to-pptx", dependencies=[Depends(enforce_heavy_rate_limit)])
 def convert_document_to_pptx(doc_id: str, mode: str = Query("structured")):
     """Convert open PDF document into Microsoft PowerPoint (.pptx) presentation."""
     doc = get_doc(doc_id)
     try:
-        pptx_bytes = PDFEngine.convert_pdf_to_pptx(doc["current_bytes"], mode=mode)
+        with heavy_task_guard():
+            pptx_bytes = PDFEngine.convert_pdf_to_pptx(doc["current_bytes"], mode=mode)
         base_name = os.path.splitext(doc["filename"])[0]
         out_name = sanitize_filename(f"{base_name}.pptx")
         encoded_name = urllib.parse.quote(out_name)
@@ -2530,16 +2208,19 @@ def convert_document_to_pptx(doc_id: str, mode: str = Query("structured")):
             media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
             headers={"Content-Disposition": f'attachment; filename="{out_name}"; filename*=UTF-8\'\'{encoded_name}'}
         )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error converting PDF to PowerPoint: {str(e)}")
 
 
-@app.get("/api/document/{doc_id}/convert-to-pdfa")
+@app.get("/api/document/{doc_id}/convert-to-pdfa", dependencies=[Depends(enforce_heavy_rate_limit)])
 def convert_document_to_pdfa(doc_id: str, level: str = Query("2b")):
     """Convert open PDF into an archival PDF/A-compliant document."""
     doc = get_doc(doc_id)
     try:
-        pdfa_bytes = PDFEngine.convert_pdf_to_pdfa(doc["current_bytes"], conformance=level)
+        with heavy_task_guard():
+            pdfa_bytes = PDFEngine.convert_pdf_to_pdfa(doc["current_bytes"], conformance=level)
         base_name = os.path.splitext(doc["filename"])[0]
         out_name = sanitize_filename(f"{base_name}_pdfa.pdf")
         encoded_name = urllib.parse.quote(out_name)
@@ -2548,6 +2229,8 @@ def convert_document_to_pdfa(doc_id: str, level: str = Query("2b")):
             media_type="application/pdf",
             headers={"Content-Disposition": f'attachment; filename="{out_name}"; filename*=UTF-8\'\'{encoded_name}'}
         )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error converting PDF to PDF/A: {str(e)}")
 
@@ -2563,7 +2246,7 @@ def _attachment_response(payload: bytes, out_name: str, media_type: str) -> Stre
     )
 
 
-@app.post("/api/convert-pdf-to-word")
+@app.post("/api/convert-pdf-to-word", dependencies=[Depends(enforce_heavy_rate_limit)])
 async def direct_convert_pdf_to_word(file: UploadFile = File(...)):
     """Upload a PDF file and directly convert & download as Word (.docx)."""
     filename = file.filename or "document.pdf"
@@ -2572,18 +2255,20 @@ async def direct_convert_pdf_to_word(file: UploadFile = File(...)):
     contents = await file.read()
     validate_pdf_binary(contents)
     try:
-        docx_bytes = await run_in_threadpool(PDFEngine.convert_pdf_to_docx, contents)
+        docx_bytes = await run_in_threadpool(_guarded_sync, PDFEngine.convert_pdf_to_docx, contents)
         base_name = os.path.splitext(filename)[0]
         return _attachment_response(
             docx_bytes,
             f"{base_name}.docx",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error converting PDF to Word: {str(e)}")
 
 
-@app.post("/api/convert-pdf-to-excel")
+@app.post("/api/convert-pdf-to-excel", dependencies=[Depends(enforce_heavy_rate_limit)])
 async def direct_convert_pdf_to_excel(file: UploadFile = File(...), mode: str = Query("multi_sheet")):
     """Upload a PDF file and directly convert & download as Excel (.xlsx)."""
     filename = file.filename or "document.pdf"
@@ -2592,18 +2277,20 @@ async def direct_convert_pdf_to_excel(file: UploadFile = File(...), mode: str = 
     contents = await file.read()
     validate_pdf_binary(contents)
     try:
-        excel_bytes = await run_in_threadpool(PDFEngine.convert_pdf_to_excel, contents, mode=mode)
+        excel_bytes = await run_in_threadpool(_guarded_sync, PDFEngine.convert_pdf_to_excel, contents, mode=mode)
         base_name = os.path.splitext(filename)[0]
         return _attachment_response(
             excel_bytes,
             f"{base_name}.xlsx",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error converting PDF to Excel: {str(e)}")
 
 
-@app.post("/api/convert-pdf-to-pptx")
+@app.post("/api/convert-pdf-to-pptx", dependencies=[Depends(enforce_heavy_rate_limit)])
 async def direct_convert_pdf_to_pptx(file: UploadFile = File(...), mode: str = Query("structured")):
     """Upload a PDF file and directly convert & download as PowerPoint (.pptx)."""
     filename = file.filename or "document.pdf"
@@ -2612,18 +2299,20 @@ async def direct_convert_pdf_to_pptx(file: UploadFile = File(...), mode: str = Q
     contents = await file.read()
     validate_pdf_binary(contents)
     try:
-        pptx_bytes = await run_in_threadpool(PDFEngine.convert_pdf_to_pptx, contents, mode=mode)
+        pptx_bytes = await run_in_threadpool(_guarded_sync, PDFEngine.convert_pdf_to_pptx, contents, mode=mode)
         base_name = os.path.splitext(filename)[0]
         return _attachment_response(
             pptx_bytes,
             f"{base_name}.pptx",
             "application/vnd.openxmlformats-officedocument.presentationml.presentation"
         )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error converting PDF to PowerPoint: {str(e)}")
 
 
-@app.post("/api/convert-pdf-to-pdfa")
+@app.post("/api/convert-pdf-to-pdfa", dependencies=[Depends(enforce_heavy_rate_limit)])
 async def direct_convert_pdf_to_pdfa(file: UploadFile = File(...), level: str = Form("2b")):
     """Upload a PDF file and directly convert & download as archival PDF/A."""
     filename = file.filename or "document.pdf"
@@ -2632,60 +2321,65 @@ async def direct_convert_pdf_to_pdfa(file: UploadFile = File(...), level: str = 
     contents = await file.read()
     validate_pdf_binary(contents)
     try:
-        pdfa_bytes = await run_in_threadpool(PDFEngine.convert_pdf_to_pdfa, contents, conformance=level)
+        pdfa_bytes = await run_in_threadpool(_guarded_sync, PDFEngine.convert_pdf_to_pdfa, contents, conformance=level)
         base_name = os.path.splitext(filename)[0]
         return _attachment_response(pdfa_bytes, f"{base_name}_pdfa.pdf", "application/pdf")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error converting PDF to PDF/A: {str(e)}")
 
 
-@app.post("/api/convert-docx-to-pdf")
+@app.post("/api/convert-docx-to-pdf", dependencies=[Depends(enforce_heavy_rate_limit)])
 async def direct_convert_docx_to_pdf(file: UploadFile = File(...)):
     """Convert Word (.docx) document into a high-quality PDF."""
     filename = file.filename or "document.docx"
     if not filename.lower().endswith(".docx"):
         raise HTTPException(status_code=400, detail="Only .docx Word documents are supported.")
     contents = await file.read()
-    if len(contents) == 0:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    validate_upload_bytes(contents, label="Word document")
     try:
-        pdf_bytes = await run_in_threadpool(PDFEngine.convert_docx_to_pdf, contents)
+        pdf_bytes = await run_in_threadpool(_guarded_sync, PDFEngine.convert_docx_to_pdf, contents)
         base_name = os.path.splitext(filename)[0]
         return _attachment_response(pdf_bytes, f"{base_name}.pdf", "application/pdf")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error converting Word to PDF: {str(e)}")
 
 
-@app.post("/api/convert-excel-to-pdf")
+@app.post("/api/convert-excel-to-pdf", dependencies=[Depends(enforce_heavy_rate_limit)])
 async def direct_convert_excel_to_pdf(file: UploadFile = File(...)):
     """Convert Excel (.xlsx/.xls) spreadsheet into a formatted PDF."""
     filename = file.filename or "spreadsheet.xlsx"
     if not (filename.lower().endswith(".xlsx") or filename.lower().endswith(".xls")):
         raise HTTPException(status_code=400, detail="Only .xlsx or .xls Excel files are supported.")
     contents = await file.read()
-    if len(contents) == 0:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    validate_upload_bytes(contents, label="Excel spreadsheet")
     try:
-        pdf_bytes = await run_in_threadpool(PDFEngine.convert_excel_to_pdf, contents)
+        pdf_bytes = await run_in_threadpool(_guarded_sync, PDFEngine.convert_excel_to_pdf, contents)
         base_name = os.path.splitext(filename)[0]
         return _attachment_response(pdf_bytes, f"{base_name}.pdf", "application/pdf")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error converting Excel to PDF: {str(e)}")
 
 
-@app.post("/api/convert-pptx-to-pdf")
+@app.post("/api/convert-pptx-to-pdf", dependencies=[Depends(enforce_heavy_rate_limit)])
 async def direct_convert_pptx_to_pdf(file: UploadFile = File(...)):
     """Convert PowerPoint (.pptx) presentation into a landscape PDF."""
     filename = file.filename or "presentation.pptx"
     if not filename.lower().endswith(".pptx"):
         raise HTTPException(status_code=400, detail="Only .pptx PowerPoint presentations are supported.")
     contents = await file.read()
-    if len(contents) == 0:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    validate_upload_bytes(contents, label="PowerPoint presentation")
     try:
-        pdf_bytes = await run_in_threadpool(PDFEngine.convert_pptx_to_pdf, contents)
+        pdf_bytes = await run_in_threadpool(_guarded_sync, PDFEngine.convert_pptx_to_pdf, contents)
         base_name = os.path.splitext(filename)[0]
         return _attachment_response(pdf_bytes, f"{base_name}.pdf", "application/pdf")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error converting PowerPoint to PDF: {str(e)}")
 
@@ -2723,9 +2417,14 @@ def add_page_numbers(doc_id: str, req: PageNumberRequest):
             color=req.color,
             margin=req.margin
         )
-        save_new_version(doc_id, new_pdf)
-        info = PDFEngine.get_document_info(new_pdf)
-        return {"status": "success", "message": "Page numbers applied successfully.", "info": info}
+        return save_and_bundle(
+            doc_id,
+            new_pdf,
+            page_num=0,
+            message="Page numbers applied successfully.",
+            include_info=True,
+            action_type="text",
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error applying page numbers: {str(e)}")
 

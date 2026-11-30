@@ -45,7 +45,7 @@ const state = {
   cropCoordsPt: null,
   cropRatio: "free",
   pageBundleCache: new Map(),
-  docVersion: 1,
+  docVersion: 0,
   pendingTargetTab: null,
   pendingSubAction: null,
   shapesSubMode: "shapes",
@@ -661,6 +661,8 @@ async function handlePdfUpload(file, password = null) {
     state.filename = data.filename;
     state.docInfo = data.info;
     state.fileSize = file.size;
+    state.docVersion = 0;
+    if (state.pageBundleCache) state.pageBundleCache.clear();
 
     if (data.requires_password || (data.info && data.info.is_encrypted && data.info.page_count === 0)) {
       openPasswordPromptModal(data.filename);
@@ -741,15 +743,42 @@ function updatePageOrderInput() {
   if (customPageOrder) customPageOrder.value = pages.join(", ");
 }
 
-function invalidatePageCache() {
+function invalidatePageCache(bumpVersion = true) {
   if (state.pageBundleCache) state.pageBundleCache.clear();
-  state.docVersion = (state.docVersion || 1) + 1;
+  if (bumpVersion) {
+    state.docVersion = (state.docVersion ?? 0) + 1;
+  }
 }
 
-function updateUndoRedoButtons(canUndo, canRedo) {
-  if (canUndo) invalidatePageCache();
+function updateUndoRedoButtons(canUndo, canRedo, bumpVersion = true) {
+  if (canUndo) invalidatePageCache(bumpVersion);
   if (btnUndo) btnUndo.disabled = !canUndo;
   if (btnRedo) btnRedo.disabled = !canRedo;
+}
+
+function syncMutationTimeline(data) {
+  const hasServerVersion = Boolean(data && data.version !== undefined);
+  if (hasServerVersion) {
+    state.docVersion = data.version;
+    invalidatePageCache(false);
+  } else {
+    invalidatePageCache(true);
+  }
+  const canUndo = data && data.can_undo !== undefined ? data.can_undo : true;
+  const canRedo = data && data.can_redo !== undefined ? data.can_redo : false;
+  updateUndoRedoButtons(canUndo, canRedo, false);
+
+  if (data && data.info) {
+    state.docInfo = data.info;
+    state.totalPages = data.info.page_count || state.totalPages;
+  }
+
+  if (data && data.history) {
+    state.historyTimeline = data.history;
+    if (typeof renderHistoryDrawerTimeline === "function") {
+      renderHistoryDrawerTimeline();
+    }
+  }
 }
 
 // ==========================================================================
@@ -1164,12 +1193,13 @@ async function executeBatchDelete() {
 const MAX_BUNDLE_CACHE_SIZE = 25;
 
 async function fetchPageBundle(pageNumber) {
-  const cacheKey = `${state.docId}_v${state.docVersion || 1}_p${pageNumber}_z${state.zoom}`;
+  const ver = state.docVersion ?? 0;
+  const cacheKey = `${state.docId}_v${ver}_p${pageNumber}_z${state.zoom}`;
   if (state.pageBundleCache && state.pageBundleCache.has(cacheKey)) {
     return state.pageBundleCache.get(cacheKey);
   }
 
-  const res = await fetch(`/api/document/${state.docId}/page/${pageNumber}/bundle?zoom=${state.zoom}&v=${state.docVersion || 1}`);
+  const res = await fetch(`/api/document/${state.docId}/page/${pageNumber}/bundle?zoom=${state.zoom}&v=${ver}`);
   if (!res.ok) throw new Error(`Failed to load page ${pageNumber} bundle`);
   const bundle = await res.json();
   if (state.pageBundleCache) {
@@ -1184,10 +1214,11 @@ async function fetchPageBundle(pageNumber) {
 
 function prefetchPageBundle(pageNumber) {
   if (!state.docId || pageNumber < 1 || pageNumber > state.totalPages) return;
-  const cacheKey = `${state.docId}_v${state.docVersion || 1}_p${pageNumber}_z${state.zoom}`;
+  const ver = state.docVersion ?? 0;
+  const cacheKey = `${state.docId}_v${ver}_p${pageNumber}_z${state.zoom}`;
   if (state.pageBundleCache && state.pageBundleCache.has(cacheKey)) return;
 
-  fetch(`/api/document/${state.docId}/page/${pageNumber}/bundle?zoom=${state.zoom}&v=${state.docVersion || 1}`)
+  fetch(`/api/document/${state.docId}/page/${pageNumber}/bundle?zoom=${state.zoom}&v=${ver}`)
     .then(res => res.ok ? res.json() : null)
     .then(async (bundle) => {
       if (bundle && state.pageBundleCache) {
@@ -1214,7 +1245,7 @@ async function applyPageBundleDirectly(pageNumber, bundle) {
 
   // Cache this bundle in memory
   const renderedZoom = bundle.zoom !== undefined ? bundle.zoom : state.zoom;
-  const cacheKey = `${state.docId}_v${state.docVersion || 1}_p${pageNumber}_z${renderedZoom}`;
+  const cacheKey = `${state.docId}_v${state.docVersion ?? 0}_p${pageNumber}_z${renderedZoom}`;
   if (state.pageBundleCache) {
     if (state.pageBundleCache.size >= MAX_BUNDLE_CACHE_SIZE) {
       const oldestKey = state.pageBundleCache.keys().next().value;
@@ -1264,6 +1295,10 @@ async function applyPageBundleDirectly(pageNumber, bundle) {
 
     if (state.isVisualCropping && state.cropCoordsPt) {
       syncCropBoxToScreen();
+    }
+
+    if (interactiveOverlay) {
+      interactiveOverlay.querySelectorAll(".element-underlying-mask").forEach(el => el.remove());
     }
 
     state.textBlocks = bundle.text_blocks || [];
@@ -1321,29 +1356,7 @@ async function applyPageBundleDirectly(pageNumber, bundle) {
 }
 
 async function applyMutationResponse(data, targetPage = state.currentPage) {
-  if (data && data.version !== undefined) {
-    state.docVersion = data.version;
-  } else {
-    state.docVersion = (state.docVersion || 1) + 1;
-  }
-  if (state.pageBundleCache) {
-    state.pageBundleCache.clear();
-  }
-  const canUndo = data && data.can_undo !== undefined ? data.can_undo : true;
-  const canRedo = data && data.can_redo !== undefined ? data.can_redo : false;
-  updateUndoRedoButtons(canUndo, canRedo);
-
-  if (data && data.info) {
-    state.docInfo = data.info;
-    state.totalPages = data.info.page_count || state.totalPages;
-  }
-
-  if (data && data.history) {
-    state.historyTimeline = data.history;
-    if (typeof renderHistoryDrawerTimeline === "function") {
-      renderHistoryDrawerTimeline();
-    }
-  }
+  syncMutationTimeline(data);
 
   if (data && data.page_bundle && targetPage === state.currentPage) {
     const bundleZoom = data.page_bundle.zoom;
@@ -1363,7 +1376,7 @@ async function loadPage(pageNumber, _opts = {}) {
     clearMultiSelection();
   }
 
-  const cacheKey = `${state.docId}_v${state.docVersion || 1}_p${pageNumber}_z${state.zoom}`;
+  const cacheKey = `${state.docId}_v${state.docVersion ?? 0}_p${pageNumber}_z${state.zoom}`;
   const isCached = state.pageBundleCache && state.pageBundleCache.has(cacheKey);
   if (!isCached) {
     setLoading(true, `Loading Page ${pageNumber}...`);
@@ -4513,7 +4526,10 @@ function initLiveTextTransformBox(options = {}) {
               font_size: currentFontSize,
               font_name: currentFontName,
               color: rgbCol,
-              bg_color: bgCol
+              bg_color: bgCol,
+              is_bold: currentBold,
+              is_italic: currentItalic,
+              align: currentAlign
             }]
           })
         });
@@ -7061,7 +7077,7 @@ function setupToolActions() {
       const img = document.createElement("img");
       img.loading = "lazy";
       img.alt = `P.${p}`;
-      img.src = `/api/document/${state.docId}/page/${p}/image?zoom=0.2&format=jpeg&v=${state.docVersion || 1}`;
+      img.src = `/api/document/${state.docId}/page/${p}/image?zoom=0.2&format=jpeg&v=${state.docVersion ?? 0}`;
       thumb.appendChild(img);
 
       const num = document.createElement("div");
@@ -7112,7 +7128,7 @@ function setupToolActions() {
       const img = document.createElement("img");
       img.loading = "lazy";
       img.alt = `Page ${p}`;
-      img.src = `/api/document/${state.docId}/page/${p}/image?zoom=0.28&format=jpeg&v=${state.docVersion || 1}`;
+      img.src = `/api/document/${state.docId}/page/${p}/image?zoom=0.28&format=jpeg&v=${state.docVersion ?? 0}`;
       thumb.appendChild(img);
 
       const footer = document.createElement("div");
@@ -7548,7 +7564,7 @@ function setupToolActions() {
 
     const fname = (state.docInfo && state.docInfo.filename) || (document.getElementById("activeFilename")?.textContent) || "document.pdf";
     const cleanName = fname.replace(" (Active)", "").trim();
-    const thumbUrl = `/api/document/${state.docId}/page/1/image?zoom=0.25&format=jpeg&v=${state.docVersion || 1}`;
+    const thumbUrl = `/api/document/${state.docId}/page/1/image?zoom=0.25&format=jpeg&v=${state.docVersion ?? 0}`;
 
     const queueItem = {
       id: "active-" + Date.now() + "-" + Math.random().toString(36).substr(2, 4),
@@ -8459,7 +8475,7 @@ function setupToolActions() {
         if (!res.ok) throw new Error("Compression failed");
         const data = await res.json();
         showToast(data.message || "PDF compressed and optimized!", "success");
-        updateUndoRedoButtons(true, false);
+        syncMutationTimeline(data);
         await loadPage(state.currentPage);
       } catch (err) {
         showToast(err.message, "error");
@@ -8485,7 +8501,7 @@ function setupToolActions() {
         if (!res.ok) throw new Error("Compression failed");
         const data = await res.json();
         showToast(data.message || "PDF compressed and optimized!", "success");
-        updateUndoRedoButtons(true, false);
+        syncMutationTimeline(data);
         await loadPage(state.currentPage);
       } catch (err) {
         showToast(err.message, "error");
@@ -9295,7 +9311,7 @@ function populateThumbnails() {
     const img = document.createElement("img");
     img.className = "thumbnail-image";
     img.loading = "lazy";
-    const thumbUrl = `/api/document/${state.docId}/page/${i}/image?zoom=0.18&format=jpeg&v=${state.docVersion || 1}`;
+    const thumbUrl = `/api/document/${state.docId}/page/${i}/image?zoom=0.18&format=jpeg&v=${state.docVersion ?? 0}`;
 
     if (thumbnailObserver) {
       if (i <= 4) {
@@ -10584,7 +10600,7 @@ function setupPiiScanner() {
             });
             if (!res.ok) throw new Error("Failed to auto-redact items");
             const data = await res.json();
-            updateUndoRedoButtons(true, false);
+            syncMutationTimeline(data);
             showToast(data.message || "Sensitive items redacted successfully!", "success");
             if (piiResultsContainer) piiResultsContainer.style.display = "none";
             state.piiMatches = [];
@@ -10653,10 +10669,9 @@ function setupTextMarkup() {
         });
         if (!res.ok) throw new Error("Failed to apply text markup");
         const data = await res.json();
-        updateUndoRedoButtons(true, false);
         showToast(data.message || "Markup applied!", "success");
         if (markupSearchInput) markupSearchInput.value = "";
-        await loadPage(state.currentPage);
+        await applyMutationResponse(data, state.currentPage);
       } catch (err) {
         showToast(err.message, "error");
       } finally {
@@ -11827,7 +11842,7 @@ function setupPageCroppingAndTrimming() {
         });
         if (!res.ok) throw new Error("Failed to trim margins");
         const data = await res.json();
-        updateUndoRedoButtons(true, false);
+        syncMutationTimeline(data);
         showToast(data.message || "Margins auto-trimmed!", "success");
         await loadPage(state.currentPage);
       } catch (err) {
@@ -11865,7 +11880,7 @@ function setupPageCroppingAndTrimming() {
         if (!res.ok) throw new Error("Failed to crop page");
         const data = await res.json();
         if (state.isVisualCropping) cancelVisualCrop();
-        updateUndoRedoButtons(true, false);
+        syncMutationTimeline(data);
         showToast(data.message || "Page cropped!", "success");
         await loadPage(state.currentPage);
       } catch (err) {
