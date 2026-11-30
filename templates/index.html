@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/style.css?v=2.10.18" />
+  <link rel="stylesheet" href="/static/css/style.css?v=2.11.0" />
 </head>
 <body>
   <!-- Top Navigation Bar -->
@@ -1083,11 +1083,21 @@
             <!-- Interactive eSign Studio & Vault -->
             <div id="esignStudioCard" class="esign-studio-card">
               <div class="esign-header-row">
-                <span class="esign-title">eSign Studio &amp; Signature Vault</span>
-                <div class="esign-mode-pills">
-                  <button type="button" id="btnEsignModeDraw" class="esign-mode-btn active">Draw</button>
-                  <button type="button" id="btnEsignModeType" class="esign-mode-btn">Type</button>
-                </div>
+                <span class="esign-title">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 20H4"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                  <span>eSign Studio &amp; Vault</span>
+                </span>
+              </div>
+
+              <div class="shapes-mode-toggle esign-mode-pills">
+                <button type="button" id="btnEsignModeDraw" class="shapes-mode-btn esign-mode-btn active">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>
+                  <span>Draw</span>
+                </button>
+                <button type="button" id="btnEsignModeType" class="shapes-mode-btn esign-mode-btn">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
+                  <span>Type</span>
+                </button>
               </div>
 
               <div id="esignDrawPanel">
@@ -1102,8 +1112,8 @@
                     <button type="button" class="esign-color-dot" data-color="#991b1b" style="background:#991b1b;" title="Crimson"></button>
                   </div>
                   <div class="esign-draw-btns">
-                    <button type="button" id="btnEsignUndo" class="btn btn-outline btn-xs" title="Undo last stroke">Undo</button>
-                    <button type="button" id="btnEsignClear" class="btn btn-outline btn-xs" title="Clear signature pad">Clear</button>
+                    <button type="button" id="btnEsignUndo" class="btn btn-secondary btn-xs" title="Undo last stroke">Undo</button>
+                    <button type="button" id="btnEsignClear" class="btn btn-secondary btn-xs" title="Clear signature pad">Clear</button>
                   </div>
                 </div>
               </div>
@@ -1122,7 +1132,7 @@
               </div>
 
               <div class="esign-action-row">
-                <button type="button" id="btnEsignSaveVault" class="btn btn-outline btn-sm" style="flex: 1;">Save to Vault</button>
+                <button type="button" id="btnEsignSaveVault" class="btn btn-secondary btn-sm" style="flex: 1;">Save to Vault</button>
                 <button type="button" id="btnEsignPlaceCanvas" class="btn btn-primary btn-sm" style="flex: 1.3;">Place Signature</button>
               </div>
 

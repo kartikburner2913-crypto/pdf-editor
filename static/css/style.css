@@ -140,9 +140,11 @@ body {
 .nav-right {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
   min-width: 0;
-  flex-shrink: 1;
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
 }
 
 .nav-global-actions {
@@ -153,7 +155,7 @@ body {
 }
 
 .nav-cmd-btn {
-  padding: 4px 8px;
+  padding: 5px 8px;
   gap: 5px;
   background: var(--bg-panel);
   border-color: var(--border-color);
@@ -163,8 +165,8 @@ body {
 }
 
 .btn-nav-cta {
-  padding: 6px 13px;
-  font-size: 12.5px;
+  padding: 6px 12px;
+  font-size: 12px;
   border-radius: var(--radius-sm);
 }
 
@@ -172,6 +174,7 @@ body {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-shrink: 0;
 }
 
 .logo-box {
@@ -237,9 +240,10 @@ body {
 .nav-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
   flex-shrink: 1;
+  flex-wrap: nowrap;
   overflow: hidden;
 }
 
@@ -251,21 +255,38 @@ body {
   border-radius: var(--radius-sm);
   padding: 2px;
   gap: 1px;
+  flex-shrink: 0;
 }
 
 .btn-nav-icon {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   background: transparent;
   border: none;
   color: var(--text-main);
-  padding: 5px 10px;
+  padding: 5px 8px;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
   transition: var(--transition-fast);
+  white-space: nowrap;
+}
+
+@media (max-width: 1280px) {
+  .brand-text .studio-badge {
+    display: none;
+  }
+  #btnSearchToggle span,
+  #btnTopCompare span,
+  #btnReset span,
+  #btnNewDoc span {
+    display: none;
+  }
+  .doc-badge {
+    max-width: min(140px, 14vw);
+  }
 }
 
 .btn-nav-icon:hover:not(:disabled) {
@@ -7725,10 +7746,11 @@ body.dark-mode .optimistic-save-badge.saved {
 /* Tier 1: eSign Studio & Vault */
 .esign-studio-card {
   border: 1px solid var(--border-color);
-  border-radius: 10px;
-  padding: 10px;
+  border-radius: var(--radius-md);
+  padding: 12px;
   margin-bottom: 12px;
-  background: var(--bg-secondary, var(--bg-primary));
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-xs);
 }
 .esign-header-row {
   display: flex;
@@ -7738,40 +7760,32 @@ body.dark-mode .optimistic-save-badge.saved {
   gap: 6px;
 }
 .esign-title {
-  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
   font-weight: 700;
   color: var(--text-main);
 }
-.esign-mode-pills {
-  display: inline-flex;
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  overflow: hidden;
-}
-.esign-mode-btn {
-  border: none;
-  background: transparent;
-  color: var(--text-dim);
-  font-size: 11px;
-  font-weight: 600;
-  padding: 3px 9px;
-  cursor: pointer;
-}
-.esign-mode-btn.active {
-  background: var(--primary);
-  color: #fff;
+.esign-title svg {
+  color: var(--primary);
 }
 .esign-canvas-wrap {
-  border: 1px dashed var(--border-color);
-  border-radius: 8px;
-  background: #ffffff;
+  border: 1px solid var(--border-hover);
+  border-radius: var(--radius-sm);
+  background-color: #ffffff;
+  background-image: linear-gradient(to right, rgba(148, 163, 184, 0.38) 50%, transparent 50%);
+  background-size: 8px 1px;
+  background-position: 12px calc(100% - 22px);
+  background-repeat: repeat-x;
   overflow: hidden;
-  margin-bottom: 6px;
+  margin-bottom: 8px;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 .esign-canvas-wrap canvas {
   display: block;
   width: 100%;
-  height: 110px;
+  height: 112px;
   cursor: crosshair;
   touch-action: none;
 }
@@ -7779,24 +7793,28 @@ body.dark-mode .optimistic-save-badge.saved {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 8px;
+  margin-bottom: 10px;
 }
 .esign-color-dots {
   display: flex;
-  gap: 6px;
+  gap: 7px;
   align-items: center;
 }
 .esign-color-dot {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
-  border: 2px solid transparent;
+  border: 2px solid var(--bg-surface);
+  box-shadow: 0 0 0 1px var(--border-hover);
   cursor: pointer;
   padding: 0;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+.esign-color-dot:hover {
+  transform: scale(1.1);
 }
 .esign-color-dot.active {
-  border-color: var(--primary);
-  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.25);
+  box-shadow: 0 0 0 2px var(--primary);
 }
 .esign-draw-btns {
   display: flex;
