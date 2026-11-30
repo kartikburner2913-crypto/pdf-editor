@@ -91,7 +91,7 @@ async def add_security_headers(request: Request, call_next):
 class CachedStaticFiles(StaticFiles):
     def file_response(self, *args, **kwargs):
         response = super().file_response(*args, **kwargs)
-        response.headers["Cache-Control"] = "public, max-age=86400, stale-while-revalidate=604800"
+        response.headers["Cache-Control"] = "public, max-age=0, must-revalidate"
         return response
 
 

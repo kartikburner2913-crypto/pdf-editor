@@ -5991,6 +5991,7 @@ window.selectShapeForEdit = selectShapeForEdit;
 
 function handleImageFileForPlacement(file, targetLeftPx, targetTopPx) {
   if (!file) return;
+  window._pendingImageFileForPlacement = file;
   const reader = new FileReader();
   reader.onload = (re) => {
     const dataUrl = re.target.result;
@@ -6377,7 +6378,7 @@ function setupToolActions() {
   const btnPlaceImageOnCanvas = document.getElementById("btnPlaceImageOnCanvas");
   if (btnPlaceImageOnCanvas) {
     btnPlaceImageOnCanvas.addEventListener("click", () => {
-      const file = imagePlacementInput?.files?.[0];
+      const file = imagePlacementInput?.files?.[0] || window._pendingImageFileForPlacement;
       if (!file) {
         showToast("Please select or drop an image file first.", "error");
         return;
@@ -6387,7 +6388,7 @@ function setupToolActions() {
   }
 
   btnInsertImageSubmit.addEventListener("click", async () => {
-    const file = imagePlacementInput.files[0];
+    const file = imagePlacementInput?.files?.[0] || window._pendingImageFileForPlacement;
     if (!file) {
       showToast("Please select an image file first.", "error");
       return;
@@ -6416,6 +6417,7 @@ function setupToolActions() {
       const data = await res.json();
       showToast("Image placed successfully!", "success");
       imagePlacementInput.value = "";
+      window._pendingImageFileForPlacement = null;
       imagePlacementPreview.style.display = "none";
       await applyMutationResponse(data, state.currentPage);
     } catch (err) {
@@ -12813,7 +12815,7 @@ function setupLandingToolDirectory() {
       }
       filterToolsDirectory();
     });
-    
+
     // Quick search shortcut (press "/" when not inside an input)
     document.addEventListener("keydown", (e) => {
       if (e.key === "/" && document.activeElement.tagName !== "INPUT" && document.activeElement.tagName !== "TEXTAREA") {
@@ -13005,14 +13007,44 @@ function setupEsignStudio() {
     });
   }
 
+  function _trimCanvasToDataUrl(sourceCanvas) {
+    const w = sourceCanvas.width;
+    const h = sourceCanvas.height;
+    const sctx = sourceCanvas.getContext("2d");
+    const imgData = sctx.getImageData(0, 0, w, h).data;
+    let minX = w, minY = h, maxX = -1, maxY = -1;
+    for (let y = 0; y < h; y++) {
+      const rowOffset = y * w * 4;
+      for (let x = 0; x < w; x++) {
+        if (imgData[rowOffset + x * 4 + 3] > 8) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < minX || maxY < minY) return null;
+    const pad = 10;
+    const cx = Math.max(0, minX - pad);
+    const cy = Math.max(0, minY - pad);
+    const cw = Math.min(w - cx, (maxX - minX + 1) + pad * 2);
+    const ch = Math.min(h - cy, (maxY - minY + 1) + pad * 2);
+    const out = document.createElement("canvas");
+    out.width = cw;
+    out.height = ch;
+    out.getContext("2d").drawImage(sourceCanvas, cx, cy, cw, ch, 0, 0, cw, ch);
+    return out.toDataURL("image/png");
+  }
+
   function exportActiveSignatureDataUrl() {
     if (activeMode === "type") {
       if (!typePreview || !(typeInput?.value || "").trim()) return null;
       renderTypedSignature();
-      return typePreview.toDataURL("image/png");
+      return _trimCanvasToDataUrl(typePreview) || typePreview.toDataURL("image/png");
     }
     if (!strokes.length) return null;
-    return canvas.toDataURL("image/png");
+    return _trimCanvasToDataUrl(canvas) || canvas.toDataURL("image/png");
   }
 
   function loadVault() {

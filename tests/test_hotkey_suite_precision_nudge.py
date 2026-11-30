@@ -37,8 +37,8 @@ def test_index_html_hotkey_elements():
     assert len(cards) >= 4, "Must contain at least 4 categorized hotkey cards"
 
     # Check script version
-    script = soup.find("script", src=re.compile(r"/static/js/app\.js\?v=2\.10\.20"))
-    assert script is not None, "Script must have bumped cache buster v=2.10.20"
+    script = soup.find("script", src=re.compile(r"/static/js/app\.js\?v=2\.11\.0"))
+    assert script is not None, "Script must have bumped cache buster v=2.11.0"
 
 def test_hotkey_css_rules():
     """Verify Pan mode and cheatsheet CSS styles in static/css/style.css."""
